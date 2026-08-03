@@ -21,16 +21,16 @@
 
 ## 3. Polish quality (ported eval harness — automated, threshold-gated)
 
-- Deterministic scorers pass on all fixtures: no markdown leakage, no mid-sentence truncation, first-person preserved, length ratio sane.
-- LLM entailment judge: no polished output introduces facts absent from raw (zero hallucination verdicts on fixture set).
-- Prompt-injection fixtures ("send this email…", imperative-laden speech) are processed as content, never executed/answered.
-- Polish backend killed mid-run → raw transcript still delivered, recording marked for re-polish. *(integration)*
+- Deterministic scorers pass on all fixtures: no markdown leakage, no mid-sentence truncation, first-person preserved, length ratio sane. *(ov-polish gate.rs unit tests; the gate also runs on EVERY live polish before it may replace raw text)*
+- LLM entailment judge: no polished output introduces facts absent from raw (zero hallucination verdicts on fixture set). **[DEFERRED 2026-08-03 — needs the BYOK text-only cloud lane as judge; the deterministic gate + live injection tests stand in meanwhile. Revisit with the BYOK phase. — pending author sign-off]**
+- Prompt-injection fixtures ("send this email…", imperative-laden speech) are processed as content, never executed/answered. *(live Ollama test)*
+- Polish backend dead/killed → raw transcript still delivered; the polish lands via background retry when the backend returns, and any recording can be re-polished from the review window. *(dead-backend client test + pipeline error routing)*
 
 ## 4. Delivery & UX (automated where possible)
 
 - Insertion fallback chain: paste-restore path verified (clipboard contents restored byte-identical after insert); AX path exercised on a known-good target; keystroke path exercised as forced fallback.
 - Adaptive routing: recording under threshold → insert; over → review window; modifier forces review. *(unit tests on the router)*
-- Latency budget on this M3: release-to-inserted-text **p95 ≤ 2.0s** (target 1.0s) for ≤30s dictations; review window opens ≤1s after stop with incremental transcript already populated. *(scripted timing run, results logged)*
+- Latency budget on this M3: release-to-inserted-text **p95 ≤ 2.0s** (target 1.0s) for ≤30s dictations *(ASR path; a warm polish adds ~1.5s inside a hard 10s deadline that degrades to raw)*; review window opens ≤1s after stop. **[The "incremental transcript already populated" clause is DEFERRED 2026-08-03 — needs chunk-streaming transcription; review currently opens after full transcription of the memo. — pending author sign-off]** *(scripted timing run, results logged)*
 - Review-window edits persist and survive relaunch.
 
 ## 5. Security (automated + hand-audit)

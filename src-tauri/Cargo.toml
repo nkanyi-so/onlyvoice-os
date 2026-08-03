@@ -27,4 +27,5 @@ ov-audio = { path = "../crates/ov-audio" }
 ov-asr = { path = "../crates/ov-asr" }
 ov-store = { path = "../crates/ov-store" }
 ov-mac = { path = "../crates/ov-mac" }
+ov-polish = { path = "../crates/ov-polish" }
 

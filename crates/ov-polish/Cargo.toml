@@ -1,0 +1,12 @@
+[package]
+name = "ov-polish"
+version = "0.1.0"
+edition = "2021"
+description = "OnlyVoice polish layer: local LLM cleanup with deterministic quality gates"
+
+[dependencies]
+# Localhost-only egress (Ollama). DECISIONS #9 allows exactly this.
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

@@ -66,6 +66,9 @@ pub fn run() {
             ui::ui_list_recordings,
             ui::ui_recording_detail,
             ui::ui_save_transcript_edit,
+            ui::ui_save_polish_edit,
+            ui::ui_run_action,
+            ui::ui_repolish,
             ui::ui_delete_recording,
             ui::ui_retranscribe,
             ui::ui_retry,
@@ -111,6 +114,17 @@ pub fn run() {
 
             // Recover any sessions a crash left behind, then transcribe them.
             pipeline::recover_on_launch(app.handle().clone());
+
+            // Warm the polish model so the first dictation never pays the
+            // cold ~2.5GB load (best-effort; absence degrades to raw).
+            let warm_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Some(state) = warm_handle.try_state::<AppState>() {
+                    if state.polish.available() && state.polish.warm() {
+                        let _ = warm_handle.emit("ov://notice", "Polish model ready");
+                    }
+                }
+            });
 
             // Tray.
             let start = MenuItemBuilder::with_id("toggle", "Start dictation\t⌥Space").build(app)?;

@@ -1,0 +1,92 @@
+//! The polish layer: raw transcript → clean prose, on this Mac.
+//!
+//! The prompts are the crown jewels ported verbatim from the previous app
+//! (`onlyvoice/src/services/OpenAIService.ts`), where `v3-candidate` won an
+//! eval-harness A/B against production. The invariant from DECISIONS #10:
+//! polish can NEVER block delivery — if the model is missing, slow, or its
+//! output fails the deterministic gate, the raw transcript ships instead.
+//!
+//! Network: localhost Ollama only (one of the three DECISIONS #9-allowed
+//! egress paths). Nothing here can reach beyond 127.0.0.1.
+
+pub mod client;
+pub mod gate;
+pub mod prompts;
+
+pub use client::OllamaClient;
+pub use gate::{vet_polish, PolishIssue};
+pub use prompts::{Action, POLISH_PROMPT_VERSION};
+
+#[derive(thiserror::Error, Debug)]
+pub enum PolishError {
+    #[error("ollama unavailable: {0}")]
+    Unavailable(String),
+    #[error("model error: {0}")]
+    Model(String),
+    #[error("empty output")]
+    Empty,
+}
+
+pub type Result<T> = std::result::Result<T, PolishError>;
+
+#[derive(Debug, Clone)]
+pub struct PolishOutcome {
+    pub text: String,
+    pub prompt_version: &'static str,
+    pub model: String,
+    pub latency_ms: u64,
+    /// Deterministic-gate findings. Non-empty ⇒ the caller must deliver the
+    /// RAW transcript and surface the polish only in the review UI.
+    pub issues: Vec<PolishIssue>,
+}
+
+/// Polish a raw transcript. The personal dictionary is appended as spelling
+/// guidance (the polish pass is where Parakeet's lack of biasing gets
+/// compensated).
+pub fn polish(client: &OllamaClient, raw: &str, dictionary: &[String]) -> Result<PolishOutcome> {
+    polish_with_deadline(client, raw, dictionary, None)
+}
+
+/// Polish with a caller-chosen deadline; the delivery path uses a short one
+/// (a cold model must never stall an insert — DECISIONS #10).
+pub fn polish_with_deadline(
+    client: &OllamaClient,
+    raw: &str,
+    dictionary: &[String],
+    timeout_secs: Option<u64>,
+) -> Result<PolishOutcome> {
+    let started = std::time::Instant::now();
+    let mut instruction = prompts::polish_instruction().to_string();
+    if !dictionary.is_empty() {
+        instruction.push_str(&format!(
+            "\n\nSpelling reference — these names and terms are spelled exactly: {}.",
+            dictionary.join(", ")
+        ));
+    }
+    let user = format!("{instruction}\n\nTranscript:\n{raw}");
+    let text = match timeout_secs {
+        Some(t) => client.generate_with_deadline(prompts::SYSTEM_PROMPT, &user, t)?,
+        None => client.generate(prompts::SYSTEM_PROMPT, &user)?,
+    };
+    if text.trim().is_empty() {
+        return Err(PolishError::Empty);
+    }
+    let issues = vet_polish(raw, &text);
+    Ok(PolishOutcome {
+        text,
+        prompt_version: POLISH_PROMPT_VERSION,
+        model: client.model().to_string(),
+        latency_ms: started.elapsed().as_millis() as u64,
+        issues,
+    })
+}
+
+/// Run a one-shot action (summary, key points, …) over transcript text.
+pub fn run_action(client: &OllamaClient, action: Action, text: &str) -> Result<String> {
+    let user = format!("{}\n\nTranscript:\n{}", action.instruction(), text);
+    let out = client.generate(prompts::SYSTEM_PROMPT, &user)?;
+    if out.trim().is_empty() {
+        return Err(PolishError::Empty);
+    }
+    Ok(out)
+}

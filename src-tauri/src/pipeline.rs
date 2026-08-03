@@ -441,7 +441,7 @@ pub fn process_session(
     // though a (partial) transcript exists — visible in history, and the
     // stored transcript keeps reconciliation from retrying a corrupt chunk
     // forever.
-    {
+    let transcript_row = {
         let store = state.store.lock().unwrap();
         let segments = serde_json::to_string(
             &result
@@ -451,13 +451,15 @@ pub fn process_session(
                 .collect::<Vec<_>>(),
         )
         .ok();
-        let _ = store.insert_transcript(
-            &state.account_id,
-            recording_id,
-            result.engine,
-            &result.text,
-            segments.as_deref(),
-        );
+        let row = store
+            .insert_transcript(
+                &state.account_id,
+                recording_id,
+                result.engine,
+                &result.text,
+                segments.as_deref(),
+            )
+            .ok();
         let title: String = result.text.split_whitespace().take(7).collect::<Vec<_>>().join(" ");
         if !title.is_empty() {
             let _ = store.set_recording_title(&state.account_id, recording_id, &title);
@@ -468,7 +470,8 @@ pub fn process_session(
             RecordingStatus::Done
         };
         let _ = store.set_recording_status(&state.account_id, recording_id, status);
-    }
+        row
+    };
 
     let flagged = !result.flags.is_empty();
     let _ = app.emit(
@@ -482,73 +485,262 @@ pub fn process_session(
             "audio_secs": result.audio_secs,
         }),
     );
-
     let _ = app.emit("ov://history-changed", ());
-    if !deliver || result.text.is_empty() {
+
+    // Route FIRST (VERIFY §4: the review window opens ≤1s after transcription
+    // — it must never wait on a polish). Polish placement per route:
+    //   Review / no-deliver → background (result lands via history-changed)
+    //   Insert / Clipboard  → synchronous with a SHORT deadline (a cold model
+    //                         must never stall an insert; timeout ⇒ raw ships
+    //                         and the full polish retries in the background)
+    // The Title action always runs in the background — nobody waits on
+    // metadata. All of this keeps DECISIONS #10: raw always ships.
+    let transcript_id = transcript_row.as_ref().map(|t| t.id.clone());
+    let route = if !deliver || result.text.is_empty() {
+        None
+    } else {
+        let now_front = frontmost_app();
+        let app_switched = matches!(
+            (&target, &now_front),
+            (Some(t), Some(f)) if t.bundle_id != f.bundle_id
+        );
+        Some((
+            decide_route(
+                chunk_gaps,
+                faulted,
+                flagged,
+                force_review,
+                duration_secs,
+                insert_threshold(&state),
+                app_switched,
+            ),
+            now_front,
+        ))
+    };
+
+    match route {
+        None | Some((Route::Review, _)) => {
+            if let Some((Route::Review, _)) = route {
+                open_review(app, recording_id, target);
+            }
+            polish_in_background(app, recording_id, transcript_id, result.text.clone(), dictionary);
+        }
+        Some((route, now_front)) => {
+            // Insert/Clipboard: one short-deadline polish attempt inline.
+            let mut delivery_text = result.text.clone();
+            let mut retry_in_background = false;
+            if polish_enabled(&state) && state.polish.available() {
+                match ov_polish::polish_with_deadline(
+                    &state.polish,
+                    &result.text,
+                    &dictionary,
+                    Some(DELIVERY_POLISH_DEADLINE_SECS),
+                ) {
+                    Ok(outcome) => {
+                        store_polish(&state, &transcript_id, &outcome);
+                        if outcome.issues.is_empty() {
+                            delivery_text = outcome.text;
+                        } else {
+                            let _ = app.emit(
+                                "ov://notice",
+                                format!(
+                                    "Polish held back ({}) — raw transcript used",
+                                    friendly_issues(&outcome.issues)
+                                ),
+                            );
+                        }
+                    }
+                    Err(_) => {
+                        // Cold model / hiccup: raw ships now, polish lands in
+                        // history shortly.
+                        retry_in_background = true;
+                    }
+                }
+            }
+            match route {
+                Route::Clipboard => {
+                    let switched_to = now_front.map(|f| f.name).unwrap_or_default();
+                    clipboard_only(
+                        app,
+                        &delivery_text,
+                        &format!("you switched to {switched_to} — text on your clipboard"),
+                    );
+                }
+                Route::Insert => {
+                    match insert_text(&delivery_text, InsertMethod::PasteRestore).or_else(|e| {
+                        match e {
+                            // Paste path failed outright — try typing.
+                            MacError::Insert(_) => {
+                                insert_text(&delivery_text, InsertMethod::UnicodeTyping)
+                            }
+                            other => Err(other),
+                        }
+                    }) {
+                        Ok(outcome) => {
+                            let _ = app.emit(
+                                "ov://inserted",
+                                serde_json::json!({
+                                    "app": target.map(|t| t.name),
+                                    "method": format!("{:?}", outcome.method),
+                                }),
+                            );
+                        }
+                        Err(MacError::SecureInput) => {
+                            clipboard_only(
+                                app,
+                                &delivery_text,
+                                "secure field — text on your clipboard",
+                            );
+                        }
+                        Err(MacError::NotTrusted) => {
+                            clipboard_only(
+                                app,
+                                &delivery_text,
+                                "grant Accessibility to insert directly — text on your clipboard",
+                            );
+                        }
+                        Err(e) => {
+                            clipboard_only(
+                                app,
+                                &delivery_text,
+                                &format!("insert failed ({e}) — on your clipboard"),
+                            );
+                        }
+                    }
+                }
+                Route::Review => unreachable!("handled above"),
+            }
+            if retry_in_background {
+                polish_in_background(
+                    app,
+                    recording_id,
+                    transcript_id,
+                    result.text.clone(),
+                    dictionary,
+                );
+            } else {
+                title_in_background(app, recording_id, delivery_text);
+            }
+        }
+    }
+}
+
+/// Delivery-path polish deadline: warm ≈1.5s fits easily; a cold model blows
+/// it and degrades to raw + background retry instead of stalling the insert.
+const DELIVERY_POLISH_DEADLINE_SECS: u64 = 10;
+
+/// Visible to ui.rs (ui_repolish) without widening store_polish itself.
+pub fn store_polish_public(
+    state: &AppState,
+    transcript_id: &Option<String>,
+    outcome: &ov_polish::PolishOutcome,
+) {
+    store_polish(state, transcript_id, outcome)
+}
+
+fn store_polish(
+    state: &AppState,
+    transcript_id: &Option<String>,
+    outcome: &ov_polish::PolishOutcome,
+) {
+    // If the transcript row failed to insert there is nothing to attach the
+    // polish to; it is dropped (the raw delivery already happened).
+    let Some(tid) = transcript_id else { return };
+    let issues = if outcome.issues.is_empty() {
+        None
+    } else {
+        Some(friendly_issues(&outcome.issues))
+    };
+    let store = state.store.lock().unwrap();
+    let _ = store.insert_polish(
+        &state.account_id,
+        tid,
+        outcome.prompt_version,
+        &outcome.model,
+        &outcome.text,
+        issues.as_deref(),
+        Some(outcome.latency_ms),
+    );
+}
+
+fn friendly_issues(issues: &[ov_polish::PolishIssue]) -> String {
+    use ov_polish::PolishIssue as I;
+    issues
+        .iter()
+        .map(|i| match i {
+            I::MarkdownLeak => "leaked formatting",
+            I::TruncatedMidSentence => "looked cut off",
+            I::FirstPersonLost => "lost your voice",
+            I::LengthOutOfBounds => "length looked wrong",
+            I::AssistantLeak => "answered instead of polishing",
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Full-deadline polish off the delivery path; stores the row (with any gate
+/// verdict) and refreshes history. Then chains the title.
+fn polish_in_background(
+    app: &AppHandle,
+    recording_id: &str,
+    transcript_id: Option<String>,
+    raw: String,
+    dictionary: Vec<String>,
+) {
+    let app = app.clone();
+    let recording_id = recording_id.to_string();
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let mut best_text = raw.clone();
+        if polish_enabled(&state) && state.polish.available() {
+            if let Ok(outcome) = ov_polish::polish(&state.polish, &raw, &dictionary) {
+                if outcome.issues.is_empty() {
+                    best_text = outcome.text.clone();
+                }
+                store_polish(&state, &transcript_id, &outcome);
+                let _ = app.emit("ov://history-changed", ());
+            }
+        }
+        run_title(&app, &recording_id, &best_text);
+    });
+}
+
+/// Title generation, always off the delivery path (nobody waits on metadata).
+fn title_in_background(app: &AppHandle, recording_id: &str, text: String) {
+    let app = app.clone();
+    let recording_id = recording_id.to_string();
+    std::thread::spawn(move || {
+        run_title(&app, &recording_id, &text);
+    });
+}
+
+fn run_title(app: &AppHandle, recording_id: &str, text: &str) {
+    let state = app.state::<AppState>();
+    if !polish_enabled(&state) || !state.polish.available() {
         return;
     }
-    // The user may have switched apps during transcription; pasting into a
-    // different app than they dictated in would be worse than a clipboard.
-    let now_front = frontmost_app();
-    let app_switched = matches!(
-        (&target, &now_front),
-        (Some(t), Some(f)) if t.bundle_id != f.bundle_id
-    );
-    match decide_route(
-        chunk_gaps,
-        faulted,
-        flagged,
-        force_review,
-        duration_secs,
-        insert_threshold(&state),
-        app_switched,
-    ) {
-        Route::Review => {
-            open_review(app, recording_id, target);
-            return;
-        }
-        Route::Clipboard => {
-            let switched_to = now_front.map(|f| f.name).unwrap_or_default();
-            clipboard_only(
-                app,
-                &result.text,
-                &format!("you switched to {switched_to} — text on your clipboard"),
-            );
-            return;
-        }
-        Route::Insert => {}
-    }
-    {
-        match insert_text(&result.text, InsertMethod::PasteRestore)
-            .or_else(|e| match e {
-                // Paste path failed outright — try typing before giving up.
-                MacError::Insert(_) => insert_text(&result.text, InsertMethod::UnicodeTyping),
-                other => Err(other),
-            }) {
-            Ok(outcome) => {
-                let _ = app.emit(
-                    "ov://inserted",
-                    serde_json::json!({
-                        "app": target.map(|t| t.name),
-                        "method": format!("{:?}", outcome.method),
-                    }),
-                );
-            }
-            Err(MacError::SecureInput) => {
-                clipboard_only(app, &result.text, "secure field — text on your clipboard");
-            }
-            Err(MacError::NotTrusted) => {
-                clipboard_only(
-                    app,
-                    &result.text,
-                    "grant Accessibility to insert directly — text on your clipboard",
-                );
-            }
-            Err(e) => {
-                clipboard_only(app, &result.text, &format!("insert failed ({e}) — on your clipboard"));
-            }
+    if let Ok(title) = ov_polish::run_action(&state.polish, ov_polish::Action::Title, text) {
+        let clean = title.lines().next().unwrap_or_default().trim().to_string();
+        if !clean.is_empty() && clean.split_whitespace().count() <= 12 {
+            let store = state.store.lock().unwrap();
+            let _ = store.set_recording_title(&state.account_id, recording_id, &clean);
+            drop(store);
+            let _ = app.emit("ov://history-changed", ());
         }
     }
+}
+
+
+fn polish_enabled(state: &AppState) -> bool {
+    state
+        .store
+        .lock()
+        .unwrap()
+        .get_setting(&state.account_id, "polish_enabled")
+        .ok()
+        .flatten()
+        .map(|v| v != "false")
+        .unwrap_or(true)
 }
 
 fn insert_threshold(state: &AppState) -> f64 {
