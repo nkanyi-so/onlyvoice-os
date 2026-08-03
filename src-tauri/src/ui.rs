@@ -35,10 +35,18 @@ pub struct RecordingRow {
 pub struct RecordingDetail {
     pub row: RecordingRow,
     pub transcript_id: Option<String>,
-    /// Display text: the user's saved edit when present, else engine output.
+    /// Raw transcript: the user's saved edit when present, else engine output.
     pub transcript: Option<String>,
     pub segments_json: Option<String>,
     pub session_dir: String,
+    pub polish_id: Option<String>,
+    /// Polished text (edited-or-original), when a polish exists.
+    pub polish: Option<String>,
+    pub polish_model: Option<String>,
+    pub polish_latency_ms: Option<u64>,
+    /// Human-readable gate findings; Some ⇒ the polish was held back and the
+    /// UI must badge it (it never replaced the raw text automatically).
+    pub polish_issues: Option<String>,
 }
 
 fn row_from(store: &ov_store::Store, account: &str, r: &ov_store::Recording) -> RecordingRow {
@@ -96,13 +104,105 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
         .transcripts_for(&state.account_id, &id)
         .map_err(|e| e.to_string())?;
     let latest = transcripts.last();
+    let polish = latest.and_then(|t| {
+        store
+            .polishes_for(&state.account_id, &t.id)
+            .ok()
+            .and_then(|ps| ps.into_iter().last())
+    });
     Ok(RecordingDetail {
         row: row_from(&store, &state.account_id, &rec),
         transcript_id: latest.map(|t| t.id.clone()),
         transcript: latest.map(|t| t.edited_text.clone().unwrap_or_else(|| t.text.clone())),
         segments_json: latest.and_then(|t| t.segments_json.clone()),
         session_dir: rec.session_dir.clone(),
+        polish_id: polish.as_ref().map(|p| p.id.clone()),
+        polish: polish
+            .as_ref()
+            .map(|p| p.edited_text.clone().unwrap_or_else(|| p.text.clone())),
+        polish_model: polish.as_ref().map(|p| p.model.clone()),
+        polish_latency_ms: polish.as_ref().and_then(|p| p.latency_ms),
+        polish_issues: polish.as_ref().and_then(|p| p.gate_issues.clone()).filter(|s| !s.is_empty()),
     })
+}
+
+/// Re-run polish for a recording (SPEC: "re-polish any past recording").
+/// Background; the review refreshes via history-changed.
+#[tauri::command]
+pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !state.polish.available() {
+        return Err("Ollama isn't running — start it to polish".into());
+    }
+    let (transcript_id, raw, dictionary) = {
+        let store = state.store.lock().unwrap();
+        let ts = store
+            .transcripts_for(&state.account_id, &id)
+            .map_err(|e| e.to_string())?;
+        let t = ts.last().ok_or("no transcript yet")?;
+        let dict = store.dictionary(&state.account_id).unwrap_or_default();
+        (t.id.clone(), t.edited_text.clone().unwrap_or_else(|| t.text.clone()), dict)
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        if let Ok(outcome) = ov_polish::polish(&state.polish, &raw, &dictionary) {
+            crate::pipeline::store_polish_public(&state, &Some(transcript_id), &outcome);
+            let _ = handle.emit("ov://history-changed", ());
+        } else {
+            let _ = handle.emit("ov://notice", "Polish failed — raw transcript unchanged");
+        }
+    });
+    Ok(())
+}
+
+/// Persist a review-window edit of the POLISHED text.
+#[tauri::command]
+pub fn ui_save_polish_edit(app: AppHandle, polish_id: String, text: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock().unwrap();
+    store
+        .save_polish_edit(&state.account_id, &polish_id, &text)
+        .map_err(|e| e.to_string())
+}
+
+/// Run a one-shot action (summary, key points, …) over a recording's best
+/// available text. Local model only; the output is stored and returned.
+#[tauri::command]
+pub fn ui_run_action(app: AppHandle, id: String, action: String) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let act = ov_polish::Action::parse(&action).ok_or_else(|| format!("unknown action {action}"))?;
+    let (transcript_id, text) = {
+        let store = state.store.lock().unwrap();
+        let ts = store
+            .transcripts_for(&state.account_id, &id)
+            .map_err(|e| e.to_string())?;
+        let t = ts.last().ok_or("no transcript yet")?;
+        let polish = store
+            .polishes_for(&state.account_id, &t.id)
+            .ok()
+            .and_then(|ps| ps.into_iter().last());
+        let best = polish
+            .map(|p| p.edited_text.unwrap_or(p.text))
+            .unwrap_or_else(|| t.edited_text.clone().unwrap_or_else(|| t.text.clone()));
+        (t.id.clone(), best)
+    };
+    if !state.polish.available() {
+        return Err("Ollama isn't running — start it to use actions".into());
+    }
+    let out = ov_polish::run_action(&state.polish, act, &text).map_err(|e| e.to_string())?;
+    {
+        let store = state.store.lock().unwrap();
+        let _ = store.insert_action_output(
+            &state.account_id,
+            &transcript_id,
+            act.as_str(),
+            state.polish.model(),
+            false,
+            &out,
+        );
+    }
+    Ok(out)
 }
 
 /// Persist a review-window edit (VERIFY §4: edits survive relaunch).
@@ -208,6 +308,10 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
         "insert_threshold_secs": get("insert_threshold_secs").unwrap_or_else(|| "45".into()),
         "audio_retention_days": get("audio_retention_days").unwrap_or_else(|| "90".into()),
         "asr_engine": get("asr_engine").unwrap_or_else(|| "parakeet-tdt-0.6b-v3-int8".into()),
+        "polish_enabled": get("polish_enabled").unwrap_or_else(|| "true".into()),
+        "polish_keepalive_min": get("polish_keepalive_min").unwrap_or_else(|| "30".into()),
+        "polish_model": state.polish.model().to_string(),
+        "ollama_available": state.polish.available(),
         "hotkey": "⌥Space",
         "account_name": store.get_account(&state.account_id).map(|a| a.display_name).unwrap_or_default(),
     }))
@@ -215,7 +319,14 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
-    const ALLOWED: [&str; 3] = ["insert_threshold_secs", "audio_retention_days", "asr_engine"];
+    const ALLOWED: [&str; 6] = [
+        "insert_threshold_secs",
+        "audio_retention_days",
+        "asr_engine",
+        "polish_enabled",
+        "polish_model",
+        "polish_keepalive_min",
+    ];
     if !ALLOWED.contains(&key.as_str()) {
         return Err(format!("unknown setting {key}"));
     }
@@ -224,8 +335,8 @@ pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), 
     store
         .set_setting(&state.account_id, &key, &value)
         .map_err(|e| e.to_string())?;
-    if key == "asr_engine" {
-        let _ = app.emit("ov://notice", "Engine change applies on next launch");
+    if key == "asr_engine" || key == "polish_model" || key == "polish_keepalive_min" {
+        let _ = app.emit("ov://notice", "Model change applies on next launch");
     }
     Ok(())
 }

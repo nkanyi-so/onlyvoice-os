@@ -5,7 +5,7 @@ use rusqlite::Connection;
 
 use crate::Result;
 
-pub const CURRENT_VERSION: i64 = 2;
+pub const CURRENT_VERSION: i64 = 3;
 
 const V1: &str = r#"
 CREATE TABLE accounts (
@@ -112,6 +112,12 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         // Review-window edits persist on the transcript itself (VERIFY §4);
         // also future eval ground truth alongside polish edits.
         tx.execute_batch("ALTER TABLE transcripts ADD COLUMN edited_text TEXT;")?;
+    }
+    if version < 3 {
+        // Deterministic-gate verdict persists with the polish so the review
+        // UI can badge held-back text (a gate-failed polish must never look
+        // like the blessed primary).
+        tx.execute_batch("ALTER TABLE polishes ADD COLUMN gate_issues TEXT;")?;
     }
     tx.pragma_update(None, "user_version", CURRENT_VERSION)?;
     tx.commit()?;

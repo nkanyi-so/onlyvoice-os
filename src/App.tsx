@@ -24,12 +24,21 @@ type Detail = {
   transcript: string | null;
   segments_json: string | null;
   session_dir: string;
+  polish_id: string | null;
+  polish: string | null;
+  polish_model: string | null;
+  polish_latency_ms: number | null;
+  polish_issues: string | null;
 };
 
 type Settings = {
   insert_threshold_secs: string;
   audio_retention_days: string;
   asr_engine: string;
+  polish_enabled: string;
+  polish_keepalive_min: string;
+  polish_model: string;
+  ollama_available: boolean;
   hotkey: string;
   account_name: string;
 };
@@ -232,19 +241,57 @@ function Review({
   reload: () => void;
 }) {
   const r = detail.row;
-  const [text, setText] = useState(detail.transcript ?? "");
-  useEffect(() => setText(detail.transcript ?? ""), [detail]);
-  // Persist edits (VERIFY §4: edits survive relaunch). Debounced autosave.
+  const hasPolish = detail.polish !== null;
+  // The primary, editable text: polished when it exists, else raw.
+  const primary = hasPolish ? detail.polish ?? "" : detail.transcript ?? "";
+  const [text, setText] = useState(primary);
+  const [actionOut, setActionOut] = useState<{ kind: string; text: string } | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
   useEffect(() => {
-    if (detail.transcript_id === null || text === (detail.transcript ?? "")) return;
+    setText(hasPolish ? detail.polish ?? "" : detail.transcript ?? "");
+    setActionOut(null);
+  }, [detail]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Background polish lands via history-changed: auto-reload the pane ONLY
+  // while the user hasn't started editing (never clobber in-progress edits).
+  useEffect(() => {
+    let un: (() => void) | null = null;
+    let cancelled = false;
+    (async () => {
+      const u = await listen("ov://history-changed", () => {
+        if (textRef.current === primaryRef.current) reload();
+      });
+      if (cancelled) u();
+      else un = u;
+    })();
+    return () => {
+      cancelled = true;
+      un?.();
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const textRef = useRef(text);
+  const primaryRef = useRef(primary);
+  useEffect(() => {
+    textRef.current = text;
+    primaryRef.current = primary;
+  });
+
+  // Persist edits (VERIFY §4): polished edits to the polish row, raw edits
+  // to the transcript row. Debounced autosave.
+  useEffect(() => {
+    if (text === primary) return;
     const t = window.setTimeout(() => {
-      invoke("ui_save_transcript_edit", {
-        transcriptId: detail.transcript_id,
-        text,
-      }).catch(() => {});
+      if (hasPolish && detail.polish_id) {
+        invoke("ui_save_polish_edit", { polishId: detail.polish_id, text }).catch(() => {});
+      } else if (detail.transcript_id) {
+        invoke("ui_save_transcript_edit", {
+          transcriptId: detail.transcript_id,
+          text,
+        }).catch(() => {});
+      }
     }, 600);
     return () => window.clearTimeout(t);
-  }, [text, detail]);
+  }, [text]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const insert = async () => {
     await invoke("ui_review_insert", { text }).catch((e) => flash(String(e)));
@@ -257,10 +304,25 @@ function Review({
     await invoke("ui_retranscribe", { id: r.id }).catch((e) => flash(String(e)));
     flash("Re-transcribing…");
   };
+  const repolish = async () => {
+    await invoke("ui_repolish", { id: r.id }).catch((e) => flash(String(e)));
+    flash("Re-polishing…");
+  };
   const del = async () => {
     if (!window.confirm("Delete this recording and its audio? This is local and permanent.")) return;
     await invoke("ui_delete_recording", { id: r.id }).catch((e) => flash(String(e)));
     back();
+  };
+  const runAction = async (kind: string, label: string) => {
+    setActionBusy(kind);
+    try {
+      const out = await invoke<string>("ui_run_action", { id: r.id, action: kind });
+      setActionOut({ kind: label, text: out });
+    } catch (e) {
+      flash(String(e));
+    } finally {
+      setActionBusy(null);
+    }
   };
 
   useEffect(() => {
@@ -270,6 +332,13 @@ function Review({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  const ACTIONS: Array<[string, string]> = [
+    ["summary", "Summary"],
+    ["key_points", "Key Points"],
+    ["action_items", "Action Items"],
+    ["email_draft", "Email Draft"],
+  ];
 
   return (
     <main className="content">
@@ -289,32 +358,79 @@ function Review({
           couldn't be read). The audio file is intact.
         </div>
       )}
+      {detail.polish_issues && (
+        <div className="warnbar">
+          This polish was held back ({detail.polish_issues}) — the raw
+          transcript was used for delivery. Review before inserting.
+        </div>
+      )}
       <div className="pane">
         <div className="pane-head">
-          <span>Transcript</span>
+          <span>{hasPolish ? "Polished" : "Transcript"}</span>
           <span className="dim2">
-            {r.engine ?? "—"} · local · editable · <kbd>⌘↵</kbd> to insert
+            {hasPolish
+              ? `polished by ${detail.polish_model}${
+                  detail.polish_latency_ms ? ` · ${(detail.polish_latency_ms / 1000).toFixed(1)}s` : ""
+                } · editable`
+              : `${r.engine ?? "—"} · local · editable`}{" "}
+            · <kbd>⌘↵</kbd> to insert
           </span>
         </div>
         {detail.transcript === null ? (
           <p className="empty">No transcript yet — try Re-transcribe.</p>
         ) : (
-          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={14} />
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={12} />
         )}
       </div>
+      {hasPolish && (
+        <details className="rawpane">
+          <summary>
+            Raw transcript <span className="dim2">{r.engine ?? ""} · local</span>
+          </summary>
+          <p>{detail.transcript}</p>
+        </details>
+      )}
       <div className="actions">
         <button className="primary" onClick={insert}>
           Insert{targetName ? ` into ${targetName}` : ""}
         </button>
         <button onClick={copy}>Copy</button>
         <button onClick={retranscribe}>Re-transcribe</button>
+        <button onClick={repolish} disabled={detail.transcript === null}>
+          Re-polish
+        </button>
         <button className="danger" onClick={del}>
           Delete…
         </button>
-        <span className="dim2 grow-right" title="Polish, Summary, Email Draft arrive with the polish phase">
-          Actions ▾ (coming with the polish layer)
-        </span>
       </div>
+      <div className="actions actions-llm">
+        {ACTIONS.map(([kind, label]) => (
+          <button
+            key={kind}
+            disabled={actionBusy !== null || detail.transcript === null}
+            onClick={() => runAction(kind, label)}
+          >
+            {actionBusy === kind ? "…" : label}
+          </button>
+        ))}
+      </div>
+      {actionOut && (
+        <div className="pane actionout">
+          <div className="pane-head">
+            <span>{actionOut.kind}</span>
+            <button
+              className="linklike"
+              onClick={async () => {
+                await invoke("ui_copy", { text: actionOut.text });
+                flash("Copied");
+              }}
+            >
+              copy
+            </button>
+          </div>
+          <p className="actionout-text">{actionOut.text}</p>
+        </div>
+      )}
       <button className="linklike" onClick={reload}>
         refresh
       </button>
@@ -422,6 +538,51 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
       </section>
 
       <section>
+        <h2>Polish</h2>
+        <p className="dim">
+          A small local model (Ollama, on this Mac) turns raw transcripts into
+          clean prose. Idle residency costs memory only — no CPU, no heat.{" "}
+          {settings.ollama_available
+            ? `Running · ${settings.polish_model}`
+            : "Ollama is not running — transcripts ship raw"}
+        </p>
+        <div className="choices">
+          {[
+            ["true", "on"],
+            ["false", "off"],
+          ].map(([v, label]) => (
+            <button
+              key={v}
+              className={settings.polish_enabled === v ? "choice active" : "choice"}
+              onClick={() => set("polish_enabled", v)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="dim" style={{ marginTop: 10 }}>
+          Keep the model in memory after use (longer = instant polish all day,
+          ~3 GB memory while resident; shorter = memory back sooner, cold
+          reload after a break):
+        </p>
+        <div className="choices">
+          {[
+            ["5", "5 min"],
+            ["30", "30 min"],
+            ["60", "1 h"],
+          ].map(([v, label]) => (
+            <button
+              key={v}
+              className={settings.polish_keepalive_min === v ? "choice active" : "choice"}
+              onClick={() => set("polish_keepalive_min", v)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section>
         <h2>Dictionary</h2>
         <p className="dim">
           Names and jargon that must come out spelled right ({dict.length}{" "}
@@ -465,6 +626,11 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
             </tr>
           </thead>
           <tbody>
+            <tr>
+              <td>127.0.0.1 (Ollama)</td>
+              <td>polish — local model on this Mac</td>
+              <td>transcript text, loopback only</td>
+            </tr>
             <tr>
               <td>huggingface.co</td>
               <td>model downloads (explicit, checksummed)</td>

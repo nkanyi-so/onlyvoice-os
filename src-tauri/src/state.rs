@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use ov_asr::{AsrEngine, EngineId};
 use ov_audio::Recorder;
+use ov_polish::OllamaClient;
 use ov_store::{KeyStore, Store};
 use tauri::{AppHandle, Emitter};
 
@@ -23,6 +24,9 @@ pub struct AppState {
     pub account_id: String,
     pub recordings_dir: PathBuf,
     pub engine: Arc<(Mutex<EngineSlot>, Condvar)>,
+    /// Local polish LLM (Ollama, loopback-only). Availability is probed per
+    /// use; absence degrades to raw transcripts (DECISIONS #10).
+    pub polish: OllamaClient,
     pub recorder: Mutex<Option<Recorder>>,
     /// When the current recording's starting keypress happened.
     pub pressed_at: Mutex<Option<Instant>>,
@@ -71,11 +75,24 @@ impl AppState {
             cvar.notify_all();
         });
 
+        let polish_model = store
+            .get_setting(&account.id, "polish_model")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "qwen3:4b-instruct".to_string());
+        let keep_alive_min: u32 = store
+            .get_setting(&account.id, "polish_keepalive_min")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(30);
+
         Ok(Self {
             store: Mutex::new(store),
             account_id: account.id,
             recordings_dir,
             engine,
+            polish: OllamaClient::new(&polish_model, keep_alive_min),
             recorder: Mutex::new(None),
             pressed_at: Mutex::new(None),
             review_target: Mutex::new(None),

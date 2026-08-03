@@ -63,7 +63,7 @@ fn transcript_and_polish_ownership_is_enforced() {
     // B cannot read A's transcripts, polish them, or act on them.
     assert!(store.transcripts_for(&b, "rec-a1").is_err());
     assert!(matches!(
-        store.insert_polish(&b, &t.id, "v3", "qwen3-4b", "polished", None),
+        store.insert_polish(&b, &t.id, "v3", "qwen3-4b", "polished", None, None),
         Err(StoreError::AccessDenied(_))
     ));
     assert!(matches!(
@@ -72,7 +72,7 @@ fn transcript_and_polish_ownership_is_enforced() {
     ));
     // A can.
     let p = store
-        .insert_polish(&a, &t.id, "v3", "qwen3-4b", "polished", Some(750))
+        .insert_polish(&a, &t.id, "v3", "qwen3-4b", "polished", None, Some(750))
         .unwrap();
     // B cannot save an edit on A's polish.
     assert!(store.save_polish_edit(&b, &p.id, "hacked").is_err());
@@ -109,7 +109,7 @@ fn deleting_a_recording_cascades_to_derived_rows() {
     let t = store
         .insert_transcript(&a, "rec-a1", "whisper", "text", None)
         .unwrap();
-    store.insert_polish(&a, &t.id, "v3", "qwen3-4b", "p", None).unwrap();
+    store.insert_polish(&a, &t.id, "v3", "qwen3-4b", "p", None, None).unwrap();
     store
         .insert_action_output(&a, &t.id, "title", "qwen3-4b", false, "A Title")
         .unwrap();
@@ -133,7 +133,7 @@ fn search_matches_title_transcript_and_polish() {
         .insert_transcript(&a, "rec-a2", "parakeet", "ingest queue thoughts", None)
         .unwrap();
     store
-        .insert_polish(&a, &t.id, "v3", "qwen3-4b", "Ingest queue proposal for Thandi", None)
+        .insert_polish(&a, &t.id, "v3", "qwen3-4b", "Ingest queue proposal for Thandi", None, None)
         .unwrap();
     // Same text in B's world should not surface in A's search.
     store

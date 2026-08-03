@@ -419,3 +419,43 @@ h2 {
     animation: none !important;
   }
 }
+
+/* Polish additions */
+.rawpane {
+  margin-top: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 14px;
+}
+.rawpane summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--dim);
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.rawpane p {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text2);
+  white-space: pre-wrap;
+}
+.actions-llm {
+  margin-top: 8px;
+}
+.actions-llm button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.actionout {
+  margin-top: 10px;
+}
+.actionout-text {
+  padding: 10px 14px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}

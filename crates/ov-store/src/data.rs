@@ -75,6 +75,8 @@ pub struct Polish {
     pub model: String,
     pub text: String,
     pub edited_text: Option<String>,
+    /// Deterministic-gate findings (comma-separated), None/empty = clean.
+    pub gate_issues: Option<String>,
     pub latency_ms: Option<u64>,
     pub created_at_ms: u64,
 }
@@ -378,6 +380,7 @@ impl Store {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_polish(
         &self,
         account_id: &str,
@@ -385,6 +388,7 @@ impl Store {
         prompt_version: &str,
         model: &str,
         text: &str,
+        gate_issues: Option<&str>,
         latency_ms: Option<u64>,
     ) -> Result<Polish> {
         self.assert_transcript_owner(account_id, transcript_id)?;
@@ -395,24 +399,48 @@ impl Store {
             model: model.to_string(),
             text: text.to_string(),
             edited_text: None,
+            gate_issues: gate_issues.map(str::to_string),
             latency_ms,
             created_at_ms: Self::now_ms(),
         };
         self.conn().execute(
             "INSERT INTO polishes
-               (id, transcript_id, prompt_version, model, text, edited_text, latency_ms, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7)",
+               (id, transcript_id, prompt_version, model, text, edited_text, gate_issues, latency_ms, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)",
             params![
                 p.id,
                 p.transcript_id,
                 p.prompt_version,
                 p.model,
                 p.text,
+                p.gate_issues,
                 p.latency_ms.map(|v| v as i64),
                 p.created_at_ms as i64
             ],
         )?;
         Ok(p)
+    }
+
+    pub fn polishes_for(&self, account_id: &str, transcript_id: &str) -> Result<Vec<Polish>> {
+        self.assert_transcript_owner(account_id, transcript_id)?;
+        let mut stmt = self.conn().prepare(
+            "SELECT id, transcript_id, prompt_version, model, text, edited_text, gate_issues, latency_ms, created_at_ms
+             FROM polishes WHERE transcript_id = ?1 ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt.query_map(params![transcript_id], |r| {
+            Ok(Polish {
+                id: r.get(0)?,
+                transcript_id: r.get(1)?,
+                prompt_version: r.get(2)?,
+                model: r.get(3)?,
+                text: r.get(4)?,
+                edited_text: r.get(5)?,
+                gate_issues: r.get(6)?,
+                latency_ms: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+                created_at_ms: r.get::<_, i64>(8)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// Save the user's manual edit of a polish (future eval ground truth).
