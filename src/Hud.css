@@ -63,7 +63,8 @@ body,
   background: #e05f52;
   animation: pulse 1.6s ease-in-out infinite;
 }
-.dot-transcribing {
+.dot-transcribing,
+.dot-polishing {
   background: #dfa73f;
 }
 .dot-inserted,

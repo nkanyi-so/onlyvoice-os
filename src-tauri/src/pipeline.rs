@@ -112,7 +112,24 @@ pub fn hud_show(app: &AppHandle) {
     let Some(w) = app.get_webview_window("hud") else {
         return;
     };
-    if let Ok(Some(monitor)) = w.current_monitor() {
+    // Follow the user: place the pill on the monitor holding the CURSOR
+    // (multi-display setups dictate where they're looking, not where the
+    // hidden window happens to live). Fall back to the window's monitor.
+    let monitor = app
+        .cursor_position()
+        .ok()
+        .and_then(|pos| {
+            w.available_monitors().ok()?.into_iter().find(|m| {
+                let mp = m.position();
+                let ms = m.size();
+                pos.x >= mp.x as f64
+                    && pos.x < (mp.x + ms.width as i32) as f64
+                    && pos.y >= mp.y as f64
+                    && pos.y < (mp.y + ms.height as i32) as f64
+            })
+        })
+        .or_else(|| w.current_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
         // monitor.size()/position() are PHYSICAL px; the window's configured
         // 360×84 is logical — scale before mixing (Retina = 2x on the M3).
         let scale = monitor.scale_factor();
@@ -530,6 +547,7 @@ pub fn process_session(
             let mut delivery_text = result.text.clone();
             let mut retry_in_background = false;
             if polish_enabled(&state) && state.polish.available() {
+                let _ = app.emit("ov://state", "polishing");
                 match ov_polish::polish_with_deadline(
                     &state.polish,
                     &result.text,
@@ -693,13 +711,26 @@ fn polish_in_background(
         let state = app.state::<AppState>();
         let mut best_text = raw.clone();
         if polish_enabled(&state) && state.polish.available() {
-            if let Ok(outcome) = ov_polish::polish(&state.polish, &raw, &dictionary) {
-                if outcome.issues.is_empty() {
-                    best_text = outcome.text.clone();
+            // Progress events drive the review pane's "Polishing…" chip.
+            let _ = app.emit(
+                "ov://polish",
+                serde_json::json!({ "recording_id": recording_id, "state": "start" }),
+            );
+            let outcome_state = match ov_polish::polish(&state.polish, &raw, &dictionary) {
+                Ok(outcome) => {
+                    if outcome.issues.is_empty() {
+                        best_text = outcome.text.clone();
+                    }
+                    store_polish(&state, &transcript_id, &outcome);
+                    let _ = app.emit("ov://history-changed", ());
+                    "done"
                 }
-                store_polish(&state, &transcript_id, &outcome);
-                let _ = app.emit("ov://history-changed", ());
-            }
+                Err(_) => "failed",
+            };
+            let _ = app.emit(
+                "ov://polish",
+                serde_json::json!({ "recording_id": recording_id, "state": outcome_state }),
+            );
         }
         run_title(&app, &recording_id, &best_text);
     });
