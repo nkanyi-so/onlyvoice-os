@@ -1,0 +1,139 @@
+//! OnlyVoice shell: menu-bar app wiring capture → ASR → insertion.
+//!
+//! Responsibilities: global hotkey (⌥Space hold-to-talk / tap-to-toggle),
+//! recorder lifecycle + event forwarding, the transcription pipeline,
+//! adaptive insert-vs-clipboard routing (DECISIONS #8), sleep → clean stop
+//! (VERIFY §1), launch-time recovery, and store bookkeeping.
+//!
+//! Invariants enforced here (CLAUDE.md): audio is never lost — every exit
+//! path preserves the session; and no audio byte leaves the machine — this
+//! crate performs no network I/O at all.
+
+mod pipeline;
+mod state;
+
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::TrayIconBuilder;
+use tauri::{Emitter, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+use state::AppState;
+
+const HOTKEY: &str = "alt+space";
+/// A press-release shorter than this is a tap (toggle mode); longer is
+/// hold-to-talk (release stops).
+const HOLD_THRESHOLD_MS: u128 = 600;
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    let state = app.state::<AppState>();
+                    match event.state() {
+                        ShortcutState::Pressed => {
+                            if state.is_recording() {
+                                // Tap-toggle: a second press stops.
+                                pipeline::stop_and_process(app.clone());
+                            } else {
+                                pipeline::start_recording(app.clone());
+                            }
+                        }
+                        ShortcutState::Released => {
+                            // Hold-to-talk: releasing after a real hold stops.
+                            if state.is_recording()
+                                && state.press_elapsed_ms() > HOLD_THRESHOLD_MS
+                            {
+                                pipeline::stop_and_process(app.clone());
+                            }
+                        }
+                    }
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            pipeline::cmd_start,
+            pipeline::cmd_stop,
+            pipeline::cmd_status
+        ])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let state = AppState::init(app.handle().clone())?;
+            app.manage(state);
+
+            // Ask for the Accessibility permission up front (one prompt);
+            // insertion degrades to clipboard until granted.
+            if !ov_mac::accessibility_trusted() {
+                ov_mac::prompt_accessibility();
+            }
+
+            // Sleep → clean stop, audio preserved (VERIFY §1 "Sleep").
+            let sleep_handle = app.handle().clone();
+            let observer = ov_mac::SleepObserver::register(move || {
+                let h = sleep_handle.clone();
+                std::thread::spawn(move || {
+                    // try_state: never panic in a background thread if this
+                    // races app teardown.
+                    let Some(state) = h.try_state::<AppState>() else {
+                        return;
+                    };
+                    if state.is_recording() {
+                        pipeline::stop_and_process(h.clone());
+                        let _ = h.emit("ov://notice", "Recording stopped for sleep — audio saved");
+                    }
+                });
+            });
+            app.state::<AppState>().hold_sleep_observer(observer);
+
+            // Recover any sessions a crash left behind, then transcribe them.
+            pipeline::recover_on_launch(app.handle().clone());
+
+            // Tray.
+            let start = MenuItemBuilder::with_id("toggle", "Start dictation\t⌥Space").build(app)?;
+            let status = MenuItemBuilder::with_id("status", "Status window").build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", "Quit OnlyVoice").build(app)?;
+            let menu = MenuBuilder::new(app)
+                .item(&start)
+                .separator()
+                .item(&status)
+                .separator()
+                .item(&quit)
+                .build()?;
+            TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().unwrap().clone())
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "toggle" => {
+                        if app.state::<AppState>().is_recording() {
+                            pipeline::stop_and_process(app.clone());
+                        } else {
+                            pipeline::start_recording(app.clone());
+                        }
+                    }
+                    "status" => {
+                        if let Some(w) = app.get_webview_window("status") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        // Synchronous stop: the session is finalized on disk
+                        // before exit; transcription resumes next launch via
+                        // reconciliation. Never exit with a live recording.
+                        pipeline::stop_for_quit(app);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+
+            app.global_shortcut().register(HOTKEY)?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running OnlyVoice");
+}

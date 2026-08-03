@@ -1,0 +1,122 @@
+//! Shared application state: store, engine slot, live recorder handle.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use ov_asr::{AsrEngine, EngineId};
+use ov_audio::Recorder;
+use ov_store::{KeyStore, Store};
+use tauri::{AppHandle, Emitter};
+
+/// The ASR engine's lifecycle. Transcription jobs WAIT on `Loading` (condvar)
+/// instead of failing — the loader takes seconds and recovery runs at launch,
+/// so "not loaded yet" must never turn into a permanently failed recording.
+pub enum EngineSlot {
+    Loading,
+    Ready(Box<AsrEngine>),
+    Failed(String),
+}
+
+pub struct AppState {
+    pub store: Mutex<Store>,
+    pub account_id: String,
+    pub recordings_dir: PathBuf,
+    pub engine: Arc<(Mutex<EngineSlot>, Condvar)>,
+    pub recorder: Mutex<Option<Recorder>>,
+    /// When the current recording's starting keypress happened.
+    pub pressed_at: Mutex<Option<Instant>>,
+    sleep_observer: Mutex<Option<ov_mac::SleepObserver>>,
+}
+
+impl AppState {
+    pub fn init(app: AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
+        let base = data_dir();
+        std::fs::create_dir_all(&base)?;
+        let recordings_dir = base.join("recordings");
+        let models_dir = base.join("models");
+
+        let store = Store::open(&base.join("onlyvoice.db"))?;
+        let keystore = keystore();
+        let account = store.ensure_default_account(&keystore)?;
+
+        // Load the ASR engine in the background — Whisper's Metal warmup can
+        // take seconds and must never block launch or capture.
+        let engine: Arc<(Mutex<EngineSlot>, Condvar)> =
+            Arc::new((Mutex::new(EngineSlot::Loading), Condvar::new()));
+        let engine_pair = engine.clone();
+        let engine_pref = store
+            .get_setting(&account.id, "asr_engine")?
+            .and_then(|s| EngineId::parse(&s))
+            .unwrap_or(EngineId::ParakeetV3Int8);
+        std::thread::spawn(move || {
+            let loaded = AsrEngine::load(engine_pref, &models_dir);
+            let (lock, cvar) = &*engine_pair;
+            match loaded {
+                Ok(e) => {
+                    *lock.lock().unwrap() = EngineSlot::Ready(Box::new(e));
+                    let _ = app.emit("ov://engine", engine_pref.as_str());
+                }
+                Err(err) => {
+                    *lock.lock().unwrap() = EngineSlot::Failed(err.to_string());
+                    let _ = app.emit("ov://notice", format!("ASR engine unavailable: {err}"));
+                }
+            }
+            cvar.notify_all();
+        });
+
+        Ok(Self {
+            store: Mutex::new(store),
+            account_id: account.id,
+            recordings_dir,
+            engine,
+            recorder: Mutex::new(None),
+            pressed_at: Mutex::new(None),
+            sleep_observer: Mutex::new(None),
+        })
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recorder.lock().unwrap().is_some()
+    }
+
+    pub fn press_elapsed_ms(&self) -> u128 {
+        self.pressed_at
+            .lock()
+            .unwrap()
+            .map(|t| t.elapsed().as_millis())
+            .unwrap_or(u128::MAX)
+    }
+
+    pub fn hold_sleep_observer(&self, obs: ov_mac::SleepObserver) {
+        *self.sleep_observer.lock().unwrap() = Some(obs);
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    // NOTE: deliberately NOT "…/Application Support/OnlyVoice" — the macOS
+    // filesystem is case-insensitive and that path is the same directory as
+    // the retired Electron app's "onlyvoice" data dir. This app owns its own
+    // conventional identifier directory.
+    dirs_home()
+        .join("Library")
+        .join("Application Support")
+        .join("com.onlyvoice.app")
+}
+
+fn dirs_home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .expect("HOME is set on macOS")
+}
+
+pub fn keystore() -> impl KeyStore {
+    #[cfg(target_os = "macos")]
+    {
+        ov_store::keystore::KeychainKeyStore::new()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ov_store::MemoryKeyStore::default()
+    }
+}
