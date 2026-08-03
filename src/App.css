@@ -1,0 +1,123 @@
+/* Dev status window. Palette borrowed from design-reference (dark-first). */
+:root {
+  color-scheme: dark light;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+}
+body {
+  margin: 0;
+  background: #141416;
+  color: #e4e4ea;
+}
+.wrap {
+  padding: 16px 20px;
+  max-width: 640px;
+  margin: 0 auto;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+h1 {
+  font-size: 17px;
+  margin: 0;
+}
+h2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #86868e;
+  margin: 20px 0 8px;
+}
+.pill {
+  font-size: 11px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: #26262b;
+  color: #9a9aa1;
+}
+.pill-recording {
+  background: #5aa757;
+  color: #fff;
+}
+.pill-transcribing {
+  background: #dfa73f;
+  color: #1b1b1f;
+}
+.engine {
+  margin-left: auto;
+  font-size: 11px;
+  color: #86868e;
+}
+.meter {
+  height: 6px;
+  margin: 14px 0 6px;
+  background: #1f1f23;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.meter-fill {
+  height: 100%;
+  background: #7fb08a;
+  transition: width 60ms linear;
+}
+.hint {
+  font-size: 12px;
+  color: #86868e;
+}
+kbd {
+  background: #26262b;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+.transcript {
+  background: #18181c;
+  border: 1px solid #26262b;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.transcript p {
+  margin: 0 0 6px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.transcript footer {
+  font-size: 11px;
+  color: #6f6f78;
+}
+.transcript em {
+  color: #dfa73f;
+}
+ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #9a9aa1;
+}
+.dim {
+  color: #5f5f67;
+  font-size: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .meter-fill {
+    transition: none;
+  }
+}
+@media (prefers-color-scheme: light) {
+  body {
+    background: #f2f1ee;
+    color: #1d1d21;
+  }
+  .transcript {
+    background: #fbfbf9;
+    border-color: #d7d7de;
+  }
+  .pill {
+    background: #e4e4ea;
+  }
+  .meter {
+    background: #e4e4ea;
+  }
+}
