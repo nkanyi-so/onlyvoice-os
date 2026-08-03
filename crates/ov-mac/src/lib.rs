@@ -13,7 +13,7 @@ pub mod insert;
 pub mod permissions;
 pub mod sleep;
 
-pub use frontmost::{frontmost_app, FrontmostApp};
+pub use frontmost::{activate_app, frontmost_app, FrontmostApp};
 pub use insert::{insert_text, set_clipboard, InsertMethod, InsertOutcome};
 pub use permissions::{accessibility_trusted, prompt_accessibility, secure_input_active};
 pub use sleep::SleepObserver;

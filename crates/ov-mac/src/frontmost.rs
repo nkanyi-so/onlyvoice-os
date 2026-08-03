@@ -21,3 +21,19 @@ pub fn frontmost_app() -> Option<FrontmostApp> {
         .unwrap_or_default();
     Some(FrontmostApp { bundle_id, name })
 }
+
+/// Bring an app to the foreground (used by the review window's "Insert into X"
+/// so the text lands where the user was dictating). Returns false if the app
+/// is no longer running.
+pub fn activate_app(bundle_id: &str) -> bool {
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    use objc2_foundation::NSString;
+    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        &NSString::from_str(bundle_id),
+    );
+    if let Some(app) = apps.iter().next() {
+        app.activateWithOptions(NSApplicationActivationOptions::empty())
+    } else {
+        false
+    }
+}

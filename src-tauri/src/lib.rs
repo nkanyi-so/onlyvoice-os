@@ -11,6 +11,7 @@
 
 mod pipeline;
 mod state;
+mod ui;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
@@ -55,7 +56,20 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pipeline::cmd_start,
             pipeline::cmd_stop,
-            pipeline::cmd_status
+            pipeline::cmd_status,
+            ui::ui_list_recordings,
+            ui::ui_recording_detail,
+            ui::ui_delete_recording,
+            ui::ui_retranscribe,
+            ui::ui_retry,
+            ui::ui_get_settings,
+            ui::ui_set_setting,
+            ui::ui_dictionary,
+            ui::ui_dictionary_add,
+            ui::ui_dictionary_remove,
+            ui::ui_copy,
+            ui::ui_review_insert,
+            ui::ui_hud_interactive
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -93,12 +107,14 @@ pub fn run() {
 
             // Tray.
             let start = MenuItemBuilder::with_id("toggle", "Start dictation\t⌥Space").build(app)?;
-            let status = MenuItemBuilder::with_id("status", "Status window").build(app)?;
+            let history = MenuItemBuilder::with_id("history", "History…").build(app)?;
+            let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit OnlyVoice").build(app)?;
             let menu = MenuBuilder::new(app)
                 .item(&start)
                 .separator()
-                .item(&status)
+                .item(&history)
+                .item(&settings)
                 .separator()
                 .item(&quit)
                 .build()?;
@@ -114,8 +130,10 @@ pub fn run() {
                             pipeline::start_recording(app.clone());
                         }
                     }
-                    "status" => {
-                        if let Some(w) = app.get_webview_window("status") {
+                    "history" | "settings" => {
+                        let view = event.id().as_ref().to_string();
+                        let _ = app.emit("ov://open-view", view);
+                        if let Some(w) = app.get_webview_window("main") {
                             let _ = w.show();
                             let _ = w.set_focus();
                         }

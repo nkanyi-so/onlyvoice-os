@@ -10,13 +10,32 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "title": "OnlyVoice",
-        "label": "status",
-        "width": 560,
-        "height": 480,
+        "label": "main",
+        "width": 920,
+        "height": 640,
+        "minWidth": 720,
+        "minHeight": 480,
         "visible": false
+      },
+      {
+        "title": "OnlyVoice HUD",
+        "label": "hud",
+        "url": "index.html#hud",
+        "width": 360,
+        "height": 84,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false,
+        "visibleOnAllWorkspaces": true
       }
     ],
     "security": {
