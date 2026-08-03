@@ -18,6 +18,15 @@ OnlyVoice OS: a personal, fully-local voice-dictation tool for macOS (Tauri 2 â€
   `~/Documents/GitHub/onlyvoice`, mobile-recorder knowledge from
   `~/Documents/GitHub/onlyvoice-web`.
 
+## Git identity (do not change)
+
+This repo belongs to the **nkanyi-so** GitHub account, NOT Nzim01 (the
+machine's global default). Identity is pinned repo-locally: `user.name`/
+`user.email` = nkanyi-so, SSH-signed commits with
+`~/.ssh/id_ed25519_nkanyi_so.pub`, remote over the `github-nkanyi-so` SSH
+alias. Never push with `gh`-based credentials, never switch the global gh
+account for this repo â€” the SSH alias makes auth automatic.
+
 ## Conventions
 
 - **Commits:** Conventional Commits (`feat:`, `fix:`, `chore:`, `test:`, `docs:`).
