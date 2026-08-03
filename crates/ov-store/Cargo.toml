@@ -1,0 +1,19 @@
+[package]
+name = "ov-store"
+version = "0.1.0"
+edition = "2021"
+description = "OnlyVoice local store: account-scoped SQLite + identity keys"
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+thiserror = "2"
+uuid = { version = "1", features = ["v7"] }
+argon2 = "0.5"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[dev-dependencies]
+tempfile = "3"

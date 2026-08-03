@@ -1,0 +1,545 @@
+//! Account-scoped data access. Every read/write takes the acting account id
+//! and refuses to touch rows owned by anyone else — ownership is checked in
+//! SQL (joins), not in caller discipline.
+
+use rusqlite::{params, OptionalExtension};
+use uuid::Uuid;
+
+use crate::{Result, Store, StoreError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingStatus {
+    Recording,
+    Recovering,
+    Transcribing,
+    Done,
+    Failed,
+}
+
+impl RecordingStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::Recovering => "recovering",
+            Self::Transcribing => "transcribing",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s {
+            "recording" => Self::Recording,
+            "recovering" => Self::Recovering,
+            "transcribing" => Self::Transcribing,
+            "done" => Self::Done,
+            "failed" => Self::Failed,
+            other => return Err(StoreError::Invalid(format!("status {other}"))),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Recording {
+    pub id: String,
+    pub account_id: String,
+    pub title: Option<String>,
+    pub started_at_ms: u64,
+    pub stopped_at_ms: Option<u64>,
+    pub duration_secs: f64,
+    pub status: RecordingStatus,
+    pub session_dir: String,
+    pub source_device: Option<String>,
+    pub faulted: bool,
+    pub audio_deleted_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Transcript {
+    pub id: String,
+    pub recording_id: String,
+    pub engine: String,
+    pub text: String,
+    pub segments_json: Option<String>,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Polish {
+    pub id: String,
+    pub transcript_id: String,
+    pub prompt_version: String,
+    pub model: String,
+    pub text: String,
+    pub edited_text: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActionOutput {
+    pub id: String,
+    pub transcript_id: String,
+    pub action: String,
+    pub model: String,
+    pub is_cloud: bool,
+    pub text: String,
+    pub created_at_ms: u64,
+}
+
+fn row_to_recording(r: &rusqlite::Row<'_>) -> rusqlite::Result<Recording> {
+    Ok(Recording {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        title: r.get(2)?,
+        started_at_ms: r.get::<_, i64>(3)? as u64,
+        stopped_at_ms: r.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+        duration_secs: r.get(5)?,
+        status: RecordingStatus::parse(&r.get::<_, String>(6)?)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        session_dir: r.get(7)?,
+        source_device: r.get(8)?,
+        faulted: r.get(9)?,
+        audio_deleted_at_ms: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
+    })
+}
+
+const RECORDING_COLS: &str = "id, account_id, title, started_at_ms, stopped_at_ms, duration_secs, \
+                              status, session_dir, source_device, faulted, audio_deleted_at_ms";
+
+impl Store {
+    // ── recordings ─────────────────────────────────────────────────────────
+
+    /// Register a new recording session (called at capture start).
+    pub fn insert_recording(
+        &self,
+        recording_id: &str,
+        account_id: &str,
+        session_dir: &str,
+        started_at_ms: u64,
+        source_device: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            &format!(
+                "INSERT INTO recordings ({RECORDING_COLS})
+                 VALUES (?1, ?2, NULL, ?3, NULL, 0, 'recording', ?4, ?5, 0, NULL)"
+            ),
+            params![recording_id, account_id, started_at_ms, session_dir, source_device],
+        )?;
+        Ok(())
+    }
+
+    /// Update after capture finishes (clean stop or fault).
+    pub fn finish_recording(
+        &self,
+        account_id: &str,
+        recording_id: &str,
+        stopped_at_ms: u64,
+        duration_secs: f64,
+        faulted: bool,
+        status: RecordingStatus,
+    ) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE recordings
+             SET stopped_at_ms = ?3, duration_secs = ?4, faulted = ?5, status = ?6
+             WHERE id = ?2 AND account_id = ?1",
+            params![
+                account_id,
+                recording_id,
+                stopped_at_ms,
+                duration_secs,
+                faulted,
+                status.as_str()
+            ],
+        )?;
+        scoped_hit(n, recording_id)
+    }
+
+    pub fn set_recording_status(
+        &self,
+        account_id: &str,
+        recording_id: &str,
+        status: RecordingStatus,
+    ) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE recordings SET status = ?3 WHERE id = ?2 AND account_id = ?1",
+            params![account_id, recording_id, status.as_str()],
+        )?;
+        scoped_hit(n, recording_id)
+    }
+
+    pub fn set_recording_title(
+        &self,
+        account_id: &str,
+        recording_id: &str,
+        title: &str,
+    ) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE recordings SET title = ?3 WHERE id = ?2 AND account_id = ?1",
+            params![account_id, recording_id, title],
+        )?;
+        scoped_hit(n, recording_id)
+    }
+
+    pub fn get_recording(&self, account_id: &str, recording_id: &str) -> Result<Recording> {
+        self.conn()
+            .query_row(
+                &format!(
+                    "SELECT {RECORDING_COLS} FROM recordings
+                     WHERE id = ?2 AND account_id = ?1"
+                ),
+                params![account_id, recording_id],
+                row_to_recording,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("recording {recording_id}")))
+    }
+
+    /// Newest-first listing; `search` matches title, transcript and polish
+    /// text (LIKE for v1; FTS5 is a two-way door for later).
+    pub fn list_recordings(
+        &self,
+        account_id: &str,
+        limit: u32,
+        search: Option<&str>,
+    ) -> Result<Vec<Recording>> {
+        let mut out = Vec::new();
+        match search {
+            None => {
+                let mut stmt = self.conn().prepare(&format!(
+                    "SELECT {RECORDING_COLS} FROM recordings
+                     WHERE account_id = ?1 ORDER BY started_at_ms DESC LIMIT ?2"
+                ))?;
+                let rows = stmt.query_map(params![account_id, limit], row_to_recording)?;
+                for r in rows {
+                    out.push(r?);
+                }
+            }
+            Some(q) => {
+                // Escape the escape char FIRST, or a user's backslash merges
+                // with the following wildcard escape and corrupts the match.
+                let like = format!(
+                    "%{}%",
+                    q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+                );
+                let mut stmt = self.conn().prepare(&format!(
+                    "SELECT DISTINCT {cols} FROM recordings rec
+                     LEFT JOIN transcripts t ON t.recording_id = rec.id
+                     LEFT JOIN polishes p ON p.transcript_id = t.id
+                     WHERE rec.account_id = ?1 AND (
+                       rec.title LIKE ?2 ESCAPE '\\'
+                       OR t.text LIKE ?2 ESCAPE '\\'
+                       OR p.text LIKE ?2 ESCAPE '\\'
+                     )
+                     ORDER BY rec.started_at_ms DESC LIMIT ?3",
+                    cols = RECORDING_COLS
+                        .split(", ")
+                        .map(|c| format!("rec.{c}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))?;
+                let rows =
+                    stmt.query_map(params![account_id, like, limit], row_to_recording)?;
+                for r in rows {
+                    out.push(r?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Delete a recording row (cascades to transcripts/polishes/actions).
+    /// Audio files are the caller's responsibility — the store never touches
+    /// the filesystem.
+    pub fn delete_recording(&self, account_id: &str, recording_id: &str) -> Result<()> {
+        let n = self.conn().execute(
+            "DELETE FROM recordings WHERE id = ?2 AND account_id = ?1",
+            params![account_id, recording_id],
+        )?;
+        scoped_hit(n, recording_id)
+    }
+
+    /// Recordings that still need a transcription pass: non-terminal status
+    /// and no transcript row yet. Launch-time reconciliation processes these
+    /// so a crash, quit, or slow engine load can never orphan a recording.
+    pub fn recordings_needing_transcription(&self, account_id: &str) -> Result<Vec<Recording>> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {RECORDING_COLS} FROM recordings
+             WHERE account_id = ?1
+               AND status IN ('recovering', 'transcribing', 'failed')
+               AND id NOT IN (SELECT recording_id FROM transcripts)
+             ORDER BY started_at_ms ASC"
+        ))?;
+        let rows = stmt.query_map(params![account_id], row_to_recording)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Recordings whose audio has outlived the retention window and can be
+    /// deleted from disk (text is kept). Returns (recording_id, session_dir).
+    pub fn recordings_with_expired_audio(
+        &self,
+        account_id: &str,
+        now_ms: u64,
+        retention_days: u32,
+    ) -> Result<Vec<(String, String)>> {
+        let cutoff = now_ms.saturating_sub(retention_days as u64 * 24 * 60 * 60 * 1000);
+        let mut stmt = self.conn().prepare(
+            "SELECT id, session_dir FROM recordings
+             WHERE account_id = ?1 AND status = 'done'
+               AND audio_deleted_at_ms IS NULL
+               AND stopped_at_ms IS NOT NULL AND stopped_at_ms < ?2",
+        )?;
+        let rows = stmt.query_map(params![account_id, cutoff as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn mark_audio_deleted(&self, account_id: &str, recording_id: &str) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE recordings SET audio_deleted_at_ms = ?3
+             WHERE id = ?2 AND account_id = ?1",
+            params![account_id, recording_id, Self::now_ms() as i64],
+        )?;
+        scoped_hit(n, recording_id)
+    }
+
+    // ── transcripts / polishes / actions ───────────────────────────────────
+
+    pub fn insert_transcript(
+        &self,
+        account_id: &str,
+        recording_id: &str,
+        engine: &str,
+        text: &str,
+        segments_json: Option<&str>,
+    ) -> Result<Transcript> {
+        // Ownership check: the recording must belong to the acting account.
+        self.get_recording(account_id, recording_id)?;
+        let t = Transcript {
+            id: Uuid::now_v7().to_string(),
+            recording_id: recording_id.to_string(),
+            engine: engine.to_string(),
+            text: text.to_string(),
+            segments_json: segments_json.map(str::to_string),
+            created_at_ms: Self::now_ms(),
+        };
+        self.conn().execute(
+            "INSERT INTO transcripts (id, recording_id, engine, text, segments_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![t.id, t.recording_id, t.engine, t.text, t.segments_json, t.created_at_ms as i64],
+        )?;
+        Ok(t)
+    }
+
+    pub fn transcripts_for(
+        &self,
+        account_id: &str,
+        recording_id: &str,
+    ) -> Result<Vec<Transcript>> {
+        self.get_recording(account_id, recording_id)?;
+        let mut stmt = self.conn().prepare(
+            "SELECT id, recording_id, engine, text, segments_json, created_at_ms
+             FROM transcripts WHERE recording_id = ?1 ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt.query_map(params![recording_id], |r| {
+            Ok(Transcript {
+                id: r.get(0)?,
+                recording_id: r.get(1)?,
+                engine: r.get(2)?,
+                text: r.get(3)?,
+                segments_json: r.get(4)?,
+                created_at_ms: r.get::<_, i64>(5)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn insert_polish(
+        &self,
+        account_id: &str,
+        transcript_id: &str,
+        prompt_version: &str,
+        model: &str,
+        text: &str,
+        latency_ms: Option<u64>,
+    ) -> Result<Polish> {
+        self.assert_transcript_owner(account_id, transcript_id)?;
+        let p = Polish {
+            id: Uuid::now_v7().to_string(),
+            transcript_id: transcript_id.to_string(),
+            prompt_version: prompt_version.to_string(),
+            model: model.to_string(),
+            text: text.to_string(),
+            edited_text: None,
+            latency_ms,
+            created_at_ms: Self::now_ms(),
+        };
+        self.conn().execute(
+            "INSERT INTO polishes
+               (id, transcript_id, prompt_version, model, text, edited_text, latency_ms, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7)",
+            params![
+                p.id,
+                p.transcript_id,
+                p.prompt_version,
+                p.model,
+                p.text,
+                p.latency_ms.map(|v| v as i64),
+                p.created_at_ms as i64
+            ],
+        )?;
+        Ok(p)
+    }
+
+    /// Save the user's manual edit of a polish (future eval ground truth).
+    pub fn save_polish_edit(
+        &self,
+        account_id: &str,
+        polish_id: &str,
+        edited_text: &str,
+    ) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE polishes SET edited_text = ?3
+             WHERE id = ?2 AND transcript_id IN (
+               SELECT t.id FROM transcripts t
+               JOIN recordings rec ON rec.id = t.recording_id
+               WHERE rec.account_id = ?1
+             )",
+            params![account_id, polish_id, edited_text],
+        )?;
+        scoped_hit(n, polish_id)
+    }
+
+    pub fn insert_action_output(
+        &self,
+        account_id: &str,
+        transcript_id: &str,
+        action: &str,
+        model: &str,
+        is_cloud: bool,
+        text: &str,
+    ) -> Result<ActionOutput> {
+        self.assert_transcript_owner(account_id, transcript_id)?;
+        let a = ActionOutput {
+            id: Uuid::now_v7().to_string(),
+            transcript_id: transcript_id.to_string(),
+            action: action.to_string(),
+            model: model.to_string(),
+            is_cloud,
+            text: text.to_string(),
+            created_at_ms: Self::now_ms(),
+        };
+        self.conn().execute(
+            "INSERT INTO action_outputs
+               (id, transcript_id, action, model, is_cloud, text, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![a.id, a.transcript_id, a.action, a.model, a.is_cloud, a.text, a.created_at_ms as i64],
+        )?;
+        Ok(a)
+    }
+
+    fn assert_transcript_owner(&self, account_id: &str, transcript_id: &str) -> Result<()> {
+        let owned: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT t.id FROM transcripts t
+                 JOIN recordings rec ON rec.id = t.recording_id
+                 WHERE t.id = ?2 AND rec.account_id = ?1",
+                params![account_id, transcript_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        owned
+            .map(|_| ())
+            .ok_or_else(|| StoreError::AccessDenied(format!("transcript {transcript_id}")))
+    }
+
+    // ── dictionary / settings / app profiles ───────────────────────────────
+
+    pub fn add_dictionary_entry(&self, account_id: &str, phrase: &str) -> Result<()> {
+        let phrase = phrase.trim();
+        if phrase.is_empty() {
+            return Err(StoreError::Invalid("empty phrase".into()));
+        }
+        self.conn().execute(
+            "INSERT OR IGNORE INTO dictionary_entries (id, account_id, phrase, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![Uuid::now_v7().to_string(), account_id, phrase, Self::now_ms() as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn dictionary(&self, account_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT phrase FROM dictionary_entries WHERE account_id = ?1 ORDER BY phrase",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn remove_dictionary_entry(&self, account_id: &str, phrase: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM dictionary_entries WHERE account_id = ?1 AND phrase = ?2",
+            params![account_id, phrase],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_setting(&self, account_id: &str, key: &str, value: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO settings (account_id, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, key) DO UPDATE SET value = excluded.value",
+            params![account_id, key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, account_id: &str, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT value FROM settings WHERE account_id = ?1 AND key = ?2",
+                params![account_id, key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_app_profile(
+        &self,
+        account_id: &str,
+        bundle_id: &str,
+        tone: &str,
+        note: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO app_profiles (id, account_id, bundle_id, tone, note)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account_id, bundle_id)
+             DO UPDATE SET tone = excluded.tone, note = excluded.note",
+            params![Uuid::now_v7().to_string(), account_id, bundle_id, tone, note],
+        )?;
+        Ok(())
+    }
+
+    pub fn app_profile(&self, account_id: &str, bundle_id: &str) -> Result<Option<(String, Option<String>)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT tone, note FROM app_profiles WHERE account_id = ?1 AND bundle_id = ?2",
+                params![account_id, bundle_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+}
+
+fn scoped_hit(n: usize, id: &str) -> Result<()> {
+    if n == 0 {
+        return Err(StoreError::NotFound(format!(
+            "{id}: no row owned by this account"
+        )));
+    }
+    Ok(())
+}
