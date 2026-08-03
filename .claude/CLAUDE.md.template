@@ -1,0 +1,33 @@
+# CLAUDE.md — standing instructions for this repo
+
+> Rename this file to `CLAUDE.md` and fill the blanks. Claude Code reads it automatically
+> and treats it as always-on context for every session in this repo.
+
+## What this project is
+<!-- One paragraph. Point to SPEC.md for detail. -->
+
+## How I work here
+
+- The make-or-break decisions live in DECISIONS.md. **Do not change a `[one-way]`
+  decision without asking me first.** If you find yourself needing to, stop and surface it.
+- The definition of done lives in VERIFY.md. "Done" means every criterion there holds.
+- After any meaningful change, invoke the **reviewer** subagent before considering work
+  complete. Its FAIL verdict is binding.
+
+## Conventions
+
+- **Commits:** Conventional Commits (`feat:`, `fix:`, `chore:`, `test:`, `docs:`).
+- **Merges:** squash-merge PRs to keep history clean.
+- **Tests:** every behaviour in VERIFY.md has a test. Tests are the gate, not a formality.
+- **Style:** <!-- your formatter/linter, e.g. prettier + eslint, ruff, etc. -->
+
+## Quality floor (non-negotiable, even on toys)
+
+- Responsive down to mobile.
+- Visible keyboard focus on interactive elements.
+- `prefers-reduced-motion` respected.
+- No console errors in normal use.
+
+## Things I will review by hand regardless of green tests
+<!-- e.g. anything touching the data model, auth, or external API contracts.
+     This is your defence against comprehension debt. -->
