@@ -1,0 +1,19 @@
+[package]
+name = "ov-asr"
+version = "0.1.0"
+edition = "2021"
+description = "OnlyVoice ASR: on-device engines, checksummed model manager, confidence gate"
+
+[dependencies]
+# Engines: whisper.cpp (Metal) + ONNX (Parakeet). MIT, extracted from Handy.
+transcribe-rs = { version = "0.3.11", features = ["onnx", "whisper-cpp", "whisper-metal"] }
+thiserror = "2"
+# Model downloads only — the ONLY networked dependency in the workspace, used
+# solely by explicit download commands (DECISIONS #3/#9).
+ureq = "3"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
