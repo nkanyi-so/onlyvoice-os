@@ -8,7 +8,7 @@ import "./Hud.css";
 
 const BAR_COUNT = 24;
 
-type Phase = "recording" | "transcribing" | "inserted" | "done" | "error" | "idle";
+type Phase = "recording" | "transcribing" | "polishing" | "inserted" | "done" | "error" | "idle";
 
 export default function Hud() {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -34,6 +34,8 @@ export default function Hud() {
             setPhase("recording");
           } else if (e.payload === "transcribing") {
             setPhase("transcribing");
+          } else if (e.payload === "polishing") {
+            setPhase("polishing");
           } else if (e.payload === "idle") {
             // "inserted" only if an actual insert happened; otherwise the
             // text went to review/clipboard — say "Saved", never lie.
@@ -130,6 +132,7 @@ export default function Hud() {
                 </>
               )}
               {phase === "transcribing" && "Transcribing"}
+              {phase === "polishing" && "Polishing"}
               {phase === "inserted" &&
                 (insertedInto ? `Inserted into ${insertedInto}` : "Inserted")}
               {phase === "done" && "Saved"}

@@ -250,31 +250,54 @@ function Review({
   useEffect(() => {
     setText(hasPolish ? detail.polish ?? "" : detail.transcript ?? "");
     setActionOut(null);
+    setPolishing(false); // a swapped-in recording starts with a clean chip
   }, [detail]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Background polish lands via history-changed: auto-reload the pane ONLY
-  // while the user hasn't started editing (never clobber in-progress edits).
+  // Background polish lands via history-changed / ov://polish. The listeners
+  // are registered once, so EVERYTHING they touch goes through refs — a
+  // captured `reload` or id would be stale after navigating to a newer
+  // recording (the "shows the previous session's polish" bug).
+  const [polishing, setPolishing] = useState(false);
+  const reloadRef = useRef(reload);
+  const textRef = useRef(text);
+  const primaryRef = useRef(primary);
+  const idRef = useRef(r.id);
   useEffect(() => {
-    let un: (() => void) | null = null;
+    reloadRef.current = reload;
+    textRef.current = text;
+    primaryRef.current = primary;
+    idRef.current = r.id;
+  });
+  useEffect(() => {
     let cancelled = false;
+    const uns: Array<() => void> = [];
     (async () => {
-      const u = await listen("ov://history-changed", () => {
-        if (textRef.current === primaryRef.current) reload();
+      const u1 = await listen("ov://history-changed", () => {
+        // Only reload while the user hasn't started editing.
+        if (textRef.current === primaryRef.current) reloadRef.current();
       });
-      if (cancelled) u();
-      else un = u;
+      const u2 = await listen<{ recording_id: string; state: string }>(
+        "ov://polish",
+        (e) => {
+          if (e.payload.recording_id !== idRef.current) return;
+          setPolishing(e.payload.state === "start");
+          if (e.payload.state === "done" && textRef.current === primaryRef.current) {
+            reloadRef.current();
+          }
+        },
+      );
+      if (cancelled) {
+        u1();
+        u2();
+      } else {
+        uns.push(u1, u2);
+      }
     })();
     return () => {
       cancelled = true;
-      un?.();
+      uns.forEach((u) => u());
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const textRef = useRef(text);
-  const primaryRef = useRef(primary);
-  useEffect(() => {
-    textRef.current = text;
-    primaryRef.current = primary;
-  });
 
   // Persist edits (VERIFY §4): polished edits to the polish row, raw edits
   // to the transcript row. Debounced autosave.
@@ -366,7 +389,10 @@ function Review({
       )}
       <div className="pane">
         <div className="pane-head">
-          <span>{hasPolish ? "Polished" : "Transcript"}</span>
+          <span>
+            {hasPolish ? "Polished" : "Transcript"}
+            {polishing && <em className="chip-polishing">polishing…</em>}
+          </span>
           <span className="dim2">
             {hasPolish
               ? `polished by ${detail.polish_model}${
@@ -404,6 +430,7 @@ function Review({
         </button>
       </div>
       <div className="actions actions-llm">
+        <span className="llm-label">Generate</span>
         {ACTIONS.map(([kind, label]) => (
           <button
             key={kind}
