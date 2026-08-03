@@ -29,6 +29,9 @@ pub struct AppState {
     /// The app the user was dictating into when the review window opened —
     /// "Insert into X" re-activates it.
     pub review_target: Mutex<Option<ov_mac::FrontmostApp>>,
+    /// True while the HUD is showing its error state — suppresses the
+    /// auto-hide so "Retry now" stays reachable until acted on.
+    pub hud_fault: std::sync::atomic::AtomicBool,
     sleep_observer: Mutex<Option<ov_mac::SleepObserver>>,
 }
 
@@ -76,12 +79,22 @@ impl AppState {
             recorder: Mutex::new(None),
             pressed_at: Mutex::new(None),
             review_target: Mutex::new(None),
+            hud_fault: std::sync::atomic::AtomicBool::new(false),
             sleep_observer: Mutex::new(None),
         })
     }
 
     pub fn is_recording(&self) -> bool {
         self.recorder.lock().unwrap().is_some()
+    }
+
+    /// Id of the recording currently being captured, if any.
+    pub fn live_recording_id(&self) -> Option<String> {
+        self.recorder
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.recording_id().to_string())
     }
 
     pub fn press_elapsed_ms(&self) -> u128 {

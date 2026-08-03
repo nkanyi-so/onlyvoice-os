@@ -21,6 +21,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use state::AppState;
 
 const HOTKEY: &str = "alt+space";
+/// Same gesture with ⇧ held: the stop routes to the review window.
+const FORCE_REVIEW_HOTKEY: &str = "shift+alt+space";
 /// A press-release shorter than this is a tap (toggle mode); longer is
 /// hold-to-talk (release stops).
 const HOLD_THRESHOLD_MS: u128 = 600;
@@ -30,13 +32,17 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     let state = app.state::<AppState>();
+                    // ⇧⌥Space is the "force review" variant (VERIFY §4).
+                    let forced = shortcut
+                        .mods
+                        .contains(tauri_plugin_global_shortcut::Modifiers::SHIFT);
                     match event.state() {
                         ShortcutState::Pressed => {
                             if state.is_recording() {
                                 // Tap-toggle: a second press stops.
-                                pipeline::stop_and_process(app.clone());
+                                pipeline::stop_and_process(app.clone(), forced);
                             } else {
                                 pipeline::start_recording(app.clone());
                             }
@@ -46,7 +52,7 @@ pub fn run() {
                             if state.is_recording()
                                 && state.press_elapsed_ms() > HOLD_THRESHOLD_MS
                             {
-                                pipeline::stop_and_process(app.clone());
+                                pipeline::stop_and_process(app.clone(), forced);
                             }
                         }
                     }
@@ -59,6 +65,7 @@ pub fn run() {
             pipeline::cmd_status,
             ui::ui_list_recordings,
             ui::ui_recording_detail,
+            ui::ui_save_transcript_edit,
             ui::ui_delete_recording,
             ui::ui_retranscribe,
             ui::ui_retry,
@@ -95,7 +102,7 @@ pub fn run() {
                         return;
                     };
                     if state.is_recording() {
-                        pipeline::stop_and_process(h.clone());
+                        pipeline::stop_and_process(h.clone(), false);
                         let _ = h.emit("ov://notice", "Recording stopped for sleep — audio saved");
                     }
                 });
@@ -125,7 +132,7 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "toggle" => {
                         if app.state::<AppState>().is_recording() {
-                            pipeline::stop_and_process(app.clone());
+                            pipeline::stop_and_process(app.clone(), false);
                         } else {
                             pipeline::start_recording(app.clone());
                         }
@@ -150,6 +157,7 @@ pub fn run() {
                 .build(app)?;
 
             app.global_shortcut().register(HOTKEY)?;
+            app.global_shortcut().register(FORCE_REVIEW_HOTKEY)?;
             Ok(())
         })
         .run(tauri::generate_context!())

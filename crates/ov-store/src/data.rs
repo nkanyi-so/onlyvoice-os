@@ -60,6 +60,9 @@ pub struct Transcript {
     pub recording_id: String,
     pub engine: String,
     pub text: String,
+    /// The user's manual edit from the review window; canonical for display
+    /// when present. `text` always keeps the engine's original output.
+    pub edited_text: Option<String>,
     pub segments_json: Option<String>,
     pub created_at_ms: u64,
 }
@@ -321,6 +324,7 @@ impl Store {
             recording_id: recording_id.to_string(),
             engine: engine.to_string(),
             text: text.to_string(),
+            edited_text: None,
             segments_json: segments_json.map(str::to_string),
             created_at_ms: Self::now_ms(),
         };
@@ -332,6 +336,24 @@ impl Store {
         Ok(t)
     }
 
+    /// Persist the user's review-window edit (VERIFY §4: edits survive
+    /// relaunch). Ownership enforced via the recordings join.
+    pub fn save_transcript_edit(
+        &self,
+        account_id: &str,
+        transcript_id: &str,
+        edited_text: &str,
+    ) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE transcripts SET edited_text = ?3
+             WHERE id = ?2 AND recording_id IN (
+               SELECT id FROM recordings WHERE account_id = ?1
+             )",
+            params![account_id, transcript_id, edited_text],
+        )?;
+        scoped_hit(n, transcript_id)
+    }
+
     pub fn transcripts_for(
         &self,
         account_id: &str,
@@ -339,7 +361,7 @@ impl Store {
     ) -> Result<Vec<Transcript>> {
         self.get_recording(account_id, recording_id)?;
         let mut stmt = self.conn().prepare(
-            "SELECT id, recording_id, engine, text, segments_json, created_at_ms
+            "SELECT id, recording_id, engine, text, edited_text, segments_json, created_at_ms
              FROM transcripts WHERE recording_id = ?1 ORDER BY created_at_ms ASC",
         )?;
         let rows = stmt.query_map(params![recording_id], |r| {
@@ -348,8 +370,9 @@ impl Store {
                 recording_id: r.get(1)?,
                 engine: r.get(2)?,
                 text: r.get(3)?,
-                segments_json: r.get(4)?,
-                created_at_ms: r.get::<_, i64>(5)? as u64,
+                edited_text: r.get(4)?,
+                segments_json: r.get(5)?,
+                created_at_ms: r.get::<_, i64>(6)? as u64,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)

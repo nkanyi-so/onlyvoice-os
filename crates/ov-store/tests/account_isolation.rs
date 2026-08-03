@@ -77,6 +77,12 @@ fn transcript_and_polish_ownership_is_enforced() {
     // B cannot save an edit on A's polish.
     assert!(store.save_polish_edit(&b, &p.id, "hacked").is_err());
     store.save_polish_edit(&a, &p.id, "my edit").unwrap();
+    // Transcript edits: same ownership rules, and they persist (VERIFY §4).
+    assert!(store.save_transcript_edit(&b, &t.id, "hacked").is_err());
+    store.save_transcript_edit(&a, &t.id, "hello world, edited").unwrap();
+    let ts = store.transcripts_for(&a, "rec-a1").unwrap();
+    assert_eq!(ts[0].edited_text.as_deref(), Some("hello world, edited"));
+    assert_eq!(ts[0].text, "hello world"); // original preserved
 }
 
 #[test]

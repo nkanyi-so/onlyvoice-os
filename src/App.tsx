@@ -20,6 +20,7 @@ type Row = {
 
 type Detail = {
   row: Row;
+  transcript_id: string | null;
   transcript: string | null;
   segments_json: string | null;
   session_dir: string;
@@ -79,9 +80,11 @@ export default function App() {
 
   useEffect(() => {
     refresh();
+    let cancelled = false;
     const un: Array<() => void> = [];
+    const add = (u: () => void) => (cancelled ? u() : un.push(u));
     (async () => {
-      un.push(
+      add(
         await listen<{ recording_id: string; target_name: string | null }>(
           "ov://open-review",
           (e) => {
@@ -90,16 +93,19 @@ export default function App() {
           },
         ),
       );
-      un.push(
+      add(
         await listen<string>("ov://open-view", (e) => {
           setView(e.payload === "settings" ? "settings" : "history");
           refresh();
         }),
       );
-      un.push(await listen("ov://history-changed", () => refresh()));
-      un.push(await listen<string>("ov://notice", (e) => flash(e.payload)));
+      add(await listen("ov://history-changed", () => refresh()));
+      add(await listen<string>("ov://notice", (e) => flash(e.payload)));
     })();
-    return () => un.forEach((u) => u());
+    return () => {
+      cancelled = true;
+      un.forEach((u) => u());
+    };
   }, [refresh, openDetail, flash]);
 
   useEffect(() => {
@@ -191,6 +197,7 @@ function History({
                   {r.title || "Untitled recording"}
                   {r.status === "failed" && <em className="badge badge-warn">needs attention</em>}
                   {r.status === "transcribing" && <em className="badge">transcribing…</em>}
+                  {r.status === "recording" && <em className="badge badge-live">recording now</em>}
                 </span>
                 {r.first_line && <span className="row-first">{r.first_line}</span>}
               </div>
@@ -227,6 +234,17 @@ function Review({
   const r = detail.row;
   const [text, setText] = useState(detail.transcript ?? "");
   useEffect(() => setText(detail.transcript ?? ""), [detail]);
+  // Persist edits (VERIFY §4: edits survive relaunch). Debounced autosave.
+  useEffect(() => {
+    if (detail.transcript_id === null || text === (detail.transcript ?? "")) return;
+    const t = window.setTimeout(() => {
+      invoke("ui_save_transcript_edit", {
+        transcriptId: detail.transcript_id,
+        text,
+      }).catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [text, detail]);
 
   const insert = async () => {
     await invoke("ui_review_insert", { text }).catch((e) => flash(String(e)));
@@ -347,13 +365,13 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
         <h2>Insert vs. review</h2>
         <p className="dim">Recordings longer than this open the review window instead of inserting.</p>
         <div className="choices">
-          {["15", "30", "45", "90", "1"].map((v) => (
+          {["15", "30", "45", "90", "0"].map((v) => (
             <button
               key={v}
               className={settings.insert_threshold_secs === v ? "choice active" : "choice"}
               onClick={() => set("insert_threshold_secs", v)}
             >
-              {v === "1" ? "always review" : `${v}s`}
+              {v === "0" ? "always review" : `${v}s`}
             </button>
           ))}
         </div>
