@@ -26,6 +26,9 @@ pub struct AppState {
     pub recorder: Mutex<Option<Recorder>>,
     /// When the current recording's starting keypress happened.
     pub pressed_at: Mutex<Option<Instant>>,
+    /// The app the user was dictating into when the review window opened —
+    /// "Insert into X" re-activates it.
+    pub review_target: Mutex<Option<ov_mac::FrontmostApp>>,
     sleep_observer: Mutex<Option<ov_mac::SleepObserver>>,
 }
 
@@ -72,6 +75,7 @@ impl AppState {
             engine,
             recorder: Mutex::new(None),
             pressed_at: Mutex::new(None),
+            review_target: Mutex::new(None),
             sleep_observer: Mutex::new(None),
         })
     }

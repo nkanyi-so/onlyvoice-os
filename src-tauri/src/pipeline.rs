@@ -17,6 +17,47 @@ use crate::state::{AppState, EngineSlot};
 /// giving up (the row stays reconcilable — it is retried next launch).
 const ENGINE_WAIT: Duration = Duration::from_secs(180);
 
+// ── HUD ────────────────────────────────────────────────────────────────────
+
+/// Show the HUD pill bottom-center of the monitor with the cursor.
+pub fn hud_show(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("hud") else {
+        return;
+    };
+    if let Ok(Some(monitor)) = w.current_monitor() {
+        let size = monitor.size();
+        let pos = monitor.position();
+        let (ww, wh) = (360.0, 84.0);
+        let x = pos.x as f64 + (size.width as f64 - ww) / 2.0;
+        let y = pos.y as f64 + size.height as f64 - wh - 78.0; // ~12pt above dock
+        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    let _ = w.set_ignore_cursor_events(true); // click-through by default
+    let _ = w.show();
+}
+
+pub fn hud_hide(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("hud") {
+        let _ = w.hide();
+    }
+}
+
+/// Open the review window for a recording (long memos, flagged/faulted
+/// transcripts). Remembers the dictation target for "Insert into X".
+fn open_review(app: &AppHandle, recording_id: &str, target: Option<FrontmostApp>) {
+    let state = app.state::<AppState>();
+    let target_name = target.as_ref().map(|t| t.name.clone());
+    *state.review_target.lock().unwrap() = target;
+    let _ = app.emit(
+        "ov://open-review",
+        serde_json::json!({ "recording_id": recording_id, "target_name": target_name }),
+    );
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 /// Recordings at or under this many seconds insert at the cursor; longer
 /// ones go to the clipboard (review window arrives with the UI phase).
 const DEFAULT_INSERT_THRESHOLD_SECS: f64 = 45.0;
@@ -79,6 +120,7 @@ pub fn start_recording(app: AppHandle) {
             *slot = Some(recorder);
             drop(slot);
             let _ = app.emit("ov://state", "recording");
+            hud_show(&app);
 
             // Forward recorder events to the UI (levels throttled).
             let fwd = app.clone();
@@ -202,6 +244,13 @@ pub fn stop_and_process(app: AppHandle) {
             true,
         );
         let _ = app.emit("ov://state", "idle");
+        // Leave the pill up briefly so its final state (inserted / error) is
+        // readable, then fade.
+        std::thread::sleep(Duration::from_millis(1400));
+        // A new recording may have started in the meantime — don't yank its HUD.
+        if !app.state::<AppState>().is_recording() {
+            hud_hide(&app);
+        }
     });
 }
 
@@ -335,22 +384,15 @@ pub fn process_session(
         }),
     );
 
+    let _ = app.emit("ov://history-changed", ());
     if !deliver || result.text.is_empty() {
         return;
     }
-    if chunk_gaps > 0 {
-        clipboard_only(app, &result.text, "partial transcript (audio gap) — on your clipboard");
-        return;
-    }
-    if faulted {
-        // The recording ended on a fault (mic died, disk critical) — never
-        // paste a half-sentence unasked.
-        clipboard_only(app, &result.text, "recording ended early — text on your clipboard");
-        return;
-    }
-    if flagged {
-        // Never auto-insert suspect text (DECISIONS #11) — clipboard + notice.
-        clipboard_only(app, &result.text, "transcript flagged for review — on your clipboard");
+    // Anything that deserves human eyes opens the review window instead of
+    // inserting: long memos (DECISIONS #8), suspect transcripts (#11), audio
+    // gaps, and fault-ended recordings.
+    if chunk_gaps > 0 || faulted || flagged || duration_secs > insert_threshold(&state) {
+        open_review(app, recording_id, target);
         return;
     }
     // The user may have switched apps during transcription; pasting into a
@@ -366,7 +408,7 @@ pub fn process_session(
             return;
         }
     }
-    if duration_secs <= insert_threshold(&state) {
+    {
         match insert_text(&result.text, InsertMethod::PasteRestore)
             .or_else(|e| match e {
                 // Paste path failed outright — try typing before giving up.
@@ -396,8 +438,6 @@ pub fn process_session(
                 clipboard_only(app, &result.text, &format!("insert failed ({e}) — on your clipboard"));
             }
         }
-    } else {
-        clipboard_only(app, &result.text, "long recording — text on your clipboard");
     }
 }
 
@@ -420,12 +460,24 @@ fn clipboard_only(app: &AppHandle, text: &str, notice: &str) {
 
 fn mark_failed(app: &AppHandle, recording_id: &str, reason: &str) {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
-    let _ = store.set_recording_status(&state.account_id, recording_id, RecordingStatus::Failed);
+    {
+        let store = state.store.lock().unwrap();
+        let _ =
+            store.set_recording_status(&state.account_id, recording_id, RecordingStatus::Failed);
+    }
     let _ = app.emit(
         "ov://notice",
         format!("Audio saved; transcription pending — {reason}"),
     );
+    // HUD error state ("Audio saved — transcription will retry · Retry now"):
+    // needs clicks, so lift the click-through while it shows.
+    let _ = app.emit(
+        "ov://fault",
+        serde_json::json!({ "recording_id": recording_id }),
+    );
+    if let Some(w) = app.get_webview_window("hud") {
+        let _ = w.set_ignore_cursor_events(false);
+    }
 }
 
 /// Launch-time recovery (VERIFY §1), two passes:
@@ -488,6 +540,47 @@ pub fn recover_on_launch(app: AppHandle) {
                 continue;
             }
             process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, false);
+        }
+
+        // Retention (DECISIONS #16): audio past its window is deleted from
+        // disk; transcripts stay. "0" days means keep forever.
+        let retention_days: u32 = {
+            let store = state.store.lock().unwrap();
+            store
+                .get_setting(&state.account_id, "audio_retention_days")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(90)
+        };
+        if retention_days > 0 {
+            let expired = {
+                let store = state.store.lock().unwrap();
+                store
+                    .recordings_with_expired_audio(
+                        &state.account_id,
+                        ov_store::Store::now_ms(),
+                        retention_days,
+                    )
+                    .unwrap_or_default()
+            };
+            let mut deleted = 0usize;
+            for (id, _) in expired {
+                let dir = state.recordings_dir.join(&id);
+                if dir.exists() && std::fs::remove_dir_all(&dir).is_err() {
+                    continue; // try again next launch
+                }
+                let store = state.store.lock().unwrap();
+                if store.mark_audio_deleted(&state.account_id, &id).is_ok() {
+                    deleted += 1;
+                }
+            }
+            if deleted > 0 {
+                let _ = app.emit(
+                    "ov://notice",
+                    format!("Retention: deleted audio for {deleted} recording(s); transcripts kept"),
+                );
+            }
         }
     });
 }
