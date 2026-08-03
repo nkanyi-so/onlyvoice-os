@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<style>
+  html, body { margin:0; padding:0; background:#0e0e10; }
+  a { color:#9db4d8; text-decoration:none; border-bottom:1px solid rgba(157,180,216,0.35); }
+  a:hover { color:#c3d3ec; }
+  @keyframes ovBreathe { 0%,100% { opacity:0.55 } 50% { opacity:1 } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
+</style>
+</helmet>
+
+<section id="1a" data-screen-label="OnlyVoice surfaces" style="display:flex; flex-direction:column; gap:80px; padding:72px; width:1760px; box-sizing:border-box; font-family:-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Helvetica, sans-serif; color:#ededf0; background:#0e0e10">
+
+  <header style="display:flex; align-items:flex-start; gap:20px">
+    <div style="font:600 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.08em; color:#8b8b93; border:1px solid rgba(255,255,255,0.14); border-radius:5px; padding:6px 8px">1a</div>
+    <div style="display:flex; flex-direction:column; gap:10px">
+      <h1 style="margin:0; font:500 30px/1.1 -apple-system, 'SF Pro Display', sans-serif; letter-spacing:-0.02em">OnlyVoice</h1>
+      <p style="margin:0; max-width:620px; font:400 15px/1.55 inherit; color:#8b8b93; text-wrap:pretty">Four surfaces: the HUD pill, the review window, the history browser, and the menu-bar dropdown with settings. Audio never leaves the machine; a recording is written to disk before anything else is attempted.</p>
+    </div>
+  </header>
+
+  <!-- ========== 1. HUD PILL ========== -->
+  <div style="display:flex; flex-direction:column; gap:28px">
+    <div style="display:flex; align-items:baseline; gap:14px; border-bottom:1px solid rgba(255,255,255,0.09); padding-bottom:12px">
+      <div style="font:500 13px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#6f6f78">01</div>
+      <h2 style="margin:0; font:500 19px/1.2 inherit; letter-spacing:-0.01em">HUD pill · bottom-center, 12pt above the dock</h2>
+      <div style="font:400 13px/1 inherit; color:#6f6f78">non-activating panel · click-through outside the pill</div>
+    </div>
+
+    <div style="display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:22px">
+
+      <!-- idle appearing -->
+      <div style="display:flex; flex-direction:column; gap:12px; background:#141416; border:1px solid rgba(255,255,255,0.07); border-radius:12px; padding:28px 24px">
+        <div style="display:flex; justify-content:center">
+          <div style="display:flex; align-items:center; gap:12px; background:rgba(22,22,25,0.92); border:1px solid rgba(255,255,255,0.10); border-radius:999px; padding:9px 16px; box-shadow:0 12px 30px rgba(0,0,0,0.45); opacity:0.55">
+            <div style="width:8px; height:8px; border-radius:999px; border:1.5px solid #6f6f78; box-sizing:border-box"></div>
+            <div style="font:400 13px/1 inherit; color:#8b8b93; letter-spacing:0.01em">Listening…</div>
+            <div style="font:400 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#5c5c64">0:00</div>
+          </div>
+        </div>
+        <div style="font:400 11px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.04em; color:#6f6f78; text-transform:uppercase; text-align:center">idle-appearing · 120ms fade + 2px rise</div>
+      </div>
+
+      <!-- recording short -->
+      <div style="display:flex; flex-direction:column; gap:12px; background:#141416; border:1px solid rgba(255,255,255,0.07); border-radius:12px; padding:28px 24px">
+        <div style="display:flex; justify-content:center">
+          <div style="display:flex; align-items:center; gap:12px; background:rgba(22,22,25,0.95); border:1px solid rgba(255,255,255,0.12); border-radius:999px; padding:9px 16px; box-shadow:0 12px 30px rgba(0,0,0,0.5)">
+            <div style="width:8px; height:8px; border-radius:999px; background:{{ rec }}; animation:ovBreathe 2.4s ease-in-out infinite"></div>
+            <div style="display:flex; align-items:flex-end; gap:2px; height:20px">
+              <sc-for list="{{ barsLoud }}" as="b" hint-placeholder-count="34">
+                <div style="width:2px; border-radius:1px; background:{{ rec }}; height:{{ b }}px"></div>
+              </sc-for>
+            </div>
+            <div style="font:500 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#c8c8d0; font-variant-numeric:tabular-nums">0:07</div>
+          </div>
+        </div>
+        <div style="font:400 11px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.04em; color:#6f6f78; text-transform:uppercase; text-align:center">recording · short dictation → inserts directly</div>
+      </div>
+
+      <!-- long memo -->
+      <div style="display:flex; flex-direction:column; gap:12px; background:#141416; border:1px solid rgba(255,255,255,0.07); border-radius:12px; padding:28px 24px">
+        <div style="display:flex; justify-content:center">
+          <div style="display:flex; align-items:center; gap:14px; background:rgba(22,22,25,0.95); border:1px solid rgba(255,255,255,0.12); border-radius:999px; padding:10px 18px; box-shadow:0 12px 30px rgba(0,0,0,0.5)">
+            <div style="width:8px; height:8px; border-radius:999px; background:{{ rec }}; animation:ovBreathe 2.4s ease-in-out infinite"></div>
+            <div style="font:500 10px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase">memo</div>
+            <div style="display:flex; align-items:flex-end; gap:2px; height:22px">
+              <sc-for list="{{ barsMemo }}" as="b" hint-placeholder-count="48">
+                <div style="width:2px; border-radius:1px; background:{{ rec }}; height:{{ b }}px"></div>
+              </sc-for>
+            </div>
+            <div style="font:500 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#c8c8d0; font-variant-numeric:tabular-nums">11:38</div>
+            <div style="width:1px; height:16px; background:rgba(255,255,255,0.12)"></div>
+            <div style="font:400 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#6f6f78">saved 11:38</div>
+          </div>
+        </div>
+        <div style="font:400 11px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.04em; color:#6f6f78; text-transform:uppercase; text-align:center">long-memo mode · wider waveform, disk-write counter</div>
+      </div>
+
+      <!-- transcribing -->
+      <div style="display:flex; flex-direction:column; gap:12px; background:#141416; border:1px solid rgba(255,255,255,0.07); border-radius:12px; padding:28px 24px">
+        <div style="display:flex; justify-content:center">
+          <div style="display:flex; align-items:center; gap:12px; background:rgba(22,22,25,0.95); border:1px solid rgba(255,255,255,0.12); border-radius:999px; padding:9px 16px; box-shadow:0 12px 30px rgba(0,0,0,0.5)">
+            <div style="width:8px; height:8px; border-radius:999px; background:#7f9fd0"></div>
+            <div style="font:400 13px/1 inherit; color:#d3d3da">Transcribing</div>
+            <div style="width:96px; height:3px; border-radius:2px; background:rgba(255,255,255,0.10); overflow:hidden">
+              <div style="width:62%; height:100%; background:#7f9fd0"></div>
+            </div>
+            <div style="font:400 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#8b8b93">6:42</div>
+          </div>
+        </div>
+        <div style="font:400 11px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.04em; color:#6f6f78; text-transform:uppercase; text-align:center">transcribing → inserting (same pill, colour shifts to green)</div>
+      </div>
+
+      <!-- error -->
+      <div style="display:flex; flex-direction:column; gap:12px; background:#141416; border:1px solid rgba(255,255,255,0.07); border-radius:12px; padding:28px 24px">
+        <div style="display:flex; justify-content:center">
+          <div style="display:flex; align-items:center; gap:12px; background:rgba(28,22,20,0.96); border:1px solid rgba(216,152,120,0.32); border-radius:999px; padding:9px 16px; box-shadow:0 12px 30px rgba(0,0,0,0.5)">
+            <div style="width:8px; height:8px; border-radius:999px; background:#d8a06a"></div>
+            <div style="font:400 13px/1 inherit; color:#eadfd6">Audio saved — transcription will retry</div>
+            <div style="font:400 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#b7967d">in 30s</div>
+            <div style="font:500 12px/1 inherit; color:#d8a06a; border:1px solid rgba(216,160,106,0.35); border-radius:6px; padding:4px 8px" style-hover="background:rgba(216,160,106,0.12)">Retry now</div>
+          </div>
+        </div>
+        <div style="font:400 11px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.04em; color:#6f6f78; text-transform:uppercase; text-align:center">error · never says “failed”. the file exists.</div>
+      </div>
+
+      <!-- flags -->
+      <div style="display:flex; flex-direction:column; gap:12px; background:#141416; border:1px solid rgba(255,255,255,0.07); border-radius:12px; padding:28px 24px">
+        <div style="display:flex; flex-direction:column; align-items:center; gap:10px">
+          <div style="display:flex; align-items:center; gap:12px; background:rgba(22,22,25,0.95); border:1px solid rgba(255,255,255,0.12); border-radius:999px; padding:9px 16px; box-shadow:0 12px 30px rgba(0,0,0,0.5)">
+            <div style="width:8px; height:8px; border-radius:999px; background:{{ rec }}"></div>
+            <div style="display:flex; align-items:flex-end; gap:2px; height:20px">
+              <sc-for list="{{ barsQuiet }}" as="b" hint-placeholder-count="34">
+                <div style="width:2px; border-radius:1px; background:{{ rec }}; height:{{ b }}px"></div>
+              </sc-for>
+            </div>
+            <div style="font:500 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#c8c8d0; font-variant-numeric:tabular-nums">2:14</div>
+            <div style="display:flex; align-items:center; gap:6px; background:rgba(216,160,106,0.14); border-radius:999px; padding:3px 8px">
+              <div style="width:5px; height:5px; border-radius:999px; background:#d8a06a"></div>
+              <div style="font:400 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#dcb891">input → AirPods Pro</div>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:12px; background:rgba(22,22,25,0.95); border:1px solid rgba(255,255,255,0.12); border-radius:999px; padding:9px 16px; box-shadow:0 12px 30px rgba(0,0,0,0.5)">
+            <div style="width:8px; height:8px; border-radius:999px; background:{{ rec }}"></div>
+            <div style="display:flex; align-items:flex-end; gap:2px; height:20px">
+              <sc-for list="{{ barsLoud }}" as="b" hint-placeholder-count="34">
+                <div style="width:2px; border-radius:1px; background:{{ rec }}; height:{{ b }}px"></div>
+              </sc-for>
+            </div>
+            <div style="font:500 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#c8c8d0; font-variant-numeric:tabular-nums">2:14</div>
+            <div style="display:flex; align-items:center; gap:6px; background:rgba(216,160,106,0.14); border-radius:999px; padding:3px 8px">
+              <div style="width:5px; height:5px; border-radius:999px; background:#d8a06a"></div>
+              <div style="font:400 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#dcb891">disk 4.1 GB · ~3h left</div>
+            </div>
+          </div>
+        </div>
+        <div style="font:400 11px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.04em; color:#6f6f78; text-transform:uppercase; text-align:center">flags · appear inline, fade after 4s, never block</div>
+      </div>
+    </div>
+
+    <!-- light mode strip -->
+    <div style="display:flex; flex-direction:column; gap:12px; background:#f2f1ee; border:1px solid rgba(0,0,0,0.08); border-radius:12px; padding:32px 24px">
+      <div style="display:flex; justify-content:center; gap:20px; flex-wrap:wrap">
+        <div style="display:flex; align-items:center; gap:12px; background:rgba(255,255,255,0.94); border:1px solid rgba(0,0,0,0.10); border-radius:999px; padding:9px 16px; box-shadow:0 10px 24px rgba(0,0,0,0.12)">
+          <div style="width:8px; height:8px; border-radius:999px; background:{{ rec }}"></div>
+          <div style="display:flex; align-items:flex-end; gap:2px; height:20px">
+            <sc-for list="{{ barsLoud }}" as="b" hint-placeholder-count="34">
+              <div style="width:2px; border-radius:1px; background:{{ rec }}; height:{{ b }}px"></div>
+            </sc-for>
+          </div>
+          <div style="font:500 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#3a3a40; font-variant-numeric:tabular-nums">0:07</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:12px; background:rgba(255,255,255,0.94); border:1px solid rgba(0,0,0,0.10); border-radius:999px; padding:9px 16px; box-shadow:0 10px 24px rgba(0,0,0,0.12)">
+          <div style="width:8px; height:8px; border-radius:999px; background:#4d74ad"></div>
+          <div style="font:400 13px/1 inherit; color:#2c2c31">Transcribing</div>
+          <div style="width:96px; height:3px; border-radius:2px; background:rgba(0,0,0,0.10); overflow:hidden">
+            <div style="width:62%; height:100%; background:#4d74ad"></div>
+          </div>
+          <div style="font:400 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#6f6f78">6:42</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:12px; background:rgba(255,255,255,0.94); border:1px solid rgba(0,0,0,0.10); border-radius:999px; padding:9px 16px; box-shadow:0 10px 24px rgba(0,0,0,0.12)">
+          <div style="width:8px; height:8px; border-radius:999px; background:#5f8f6a"></div>
+          <div style="font:400 13px/1 inherit; color:#2c2c31">Inserting into Slack</div>
+        </div>
+      </div>
+      <div style="font:400 11px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.04em; color:#86868e; text-transform:uppercase; text-align:center">light mode · same geometry, 1px hairline, softer shadow</div>
+    </div>
+  </div>
+
+  <!-- ========== 2. REVIEW WINDOW ========== -->
+  <div style="display:flex; flex-direction:column; gap:28px">
+    <div style="display:flex; align-items:baseline; gap:14px; border-bottom:1px solid rgba(255,255,255,0.09); padding-bottom:12px">
+      <div style="font:500 13px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#6f6f78">02</div>
+      <h2 style="margin:0; font:500 19px/1.2 inherit; letter-spacing:-0.01em">Review window · opens for recordings past the threshold</h2>
+    </div>
+
+    <div style="border:1px solid rgba(255,255,255,0.10); border-radius:12px; overflow:hidden; background:#16161a; box-shadow:0 30px 70px rgba(0,0,0,0.5)">
+      <div style="display:flex; align-items:center; gap:14px; padding:12px 16px; background:#1b1b1f; border-bottom:1px solid rgba(255,255,255,0.08)">
+        <div style="display:flex; gap:8px">
+          <div style="width:11px; height:11px; border-radius:999px; background:#e05f52"></div>
+          <div style="width:11px; height:11px; border-radius:999px; background:#dfa73f"></div>
+          <div style="width:11px; height:11px; border-radius:999px; background:#5aa757"></div>
+        </div>
+        <div style="display:flex; align-items:baseline; gap:10px; margin-left:6px">
+          <div style="font:500 13px/1 inherit; color:#d7d7de">Standup — deploy + rate limiter</div>
+          <div style="font:400 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#6f6f78">6:42 · 29 Jul, 08:14 SAST</div>
+        </div>
+        <div style="flex:1"></div>
+        <div style="display:flex; align-items:center; gap:8px; background:rgba(95,143,106,0.14); border-radius:999px; padding:4px 10px">
+          <div style="width:5px; height:5px; border-radius:999px; background:#7fb08a"></div>
+          <div style="font:400 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#9dc4a6">audio on disk · never uploaded</div>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:1fr 1fr">
+        <div style="display:flex; flex-direction:column; gap:16px; padding:24px 26px; border-right:1px solid rgba(255,255,255,0.08)">
+          <div style="display:flex; align-items:center; gap:12px">
+            <div style="font:500 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase">Raw transcript</div>
+            <div style="flex:1; height:1px; background:rgba(255,255,255,0.08)"></div>
+            <div style="font:400 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#6f6f78">whisper-large-v3 · local</div>
+          </div>
+          <p style="margin:0; font:400 14.5px/1.7 inherit; color:#9a9aa3; text-wrap:pretty">okay so um standup — yesterday I finished the uh the deploy script for the Python backend, we had that issue with the migration on staging where <span style="border-bottom:1px dotted rgba(216,160,106,0.7)">alembic</span> was picking up the old head, um, so I pinned it and re-ran it and it went through clean. today I want to get the rate limiter merged, it's basically done it just needs the <span style="border-bottom:1px dotted rgba(216,160,106,0.7)">redis</span> config, and then blocked on — I'm blocked on <span style="border-bottom:1px dotted rgba(216,160,106,0.7)">Thandi's</span> review of the auth PR, so if she can look at that this morning that'd unblock me. oh and the load-shedding schedule shifted to stage four so I'll be offline from about two to four thirty, I'll make it up in the evening.</p>
+          <div style="display:flex; align-items:center; gap:10px; margin-top:auto; padding-top:8px">
+            <div style="width:22px; border-bottom:1px dotted rgba(216,160,106,0.7)"></div>
+            <div style="font:400 11.5px/1.4 inherit; color:#6f6f78">low confidence — click a word to add it to your dictionary</div>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:16px; padding:24px 26px; background:#18181c">
+          <div style="display:flex; align-items:center; gap:12px">
+            <div style="font:500 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#c8c8d0; text-transform:uppercase">Polished</div>
+            <div style="flex:1; height:1px; background:rgba(255,255,255,0.08)"></div>
+            <div style="font:400 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#6f6f78">editable · ⌘↵ to insert</div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:12px; font:400 14.5px/1.65 inherit; color:#e4e4ea">
+            <div style="font:600 14.5px/1.4 inherit">Standup — Wed 29 Jul</div>
+            <p style="margin:0; text-wrap:pretty"><span style="color:#8b8b93">Yesterday:</span> Finished the deploy script for the Python backend and cleared the staging migration issue — Alembic was picking up the old head, so I pinned the revision and re-ran it. Clean.</p>
+            <p style="margin:0; text-wrap:pretty"><span style="color:#8b8b93">Today:</span> Getting the rate limiter merged. It's done bar the Redis config.</p>
+            <p style="margin:0; text-wrap:pretty"><span style="color:#8b8b93">Blocked:</span> Thandi's review on the auth PR. A pass this morning unblocks me.</p>
+            <p style="margin:0; text-wrap:pretty"><span style="color:#8b8b93">Note:</span> Load-shedding moves to Stage 4 today, so I'm offline 14:00–16:30 and will make the hours up tonight.<span style="display:inline-block; width:1.5px; height:16px; background:#7f9fd0; margin-left:2px; vertical-align:-3px"></span></p>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex; align-items:center; gap:12px; padding:14px 18px; border-top:1px solid rgba(255,255,255,0.08); background:#1b1b1f">
+        <div style="font:500 13px/1 inherit; color:#12121a; background:#d7d7de; border-radius:7px; padding:9px 14px" style-hover="background:#ffffff">Insert into Slack</div>
+        <div style="font:500 13px/1 inherit; color:#d7d7de; border:1px solid rgba(255,255,255,0.14); border-radius:7px; padding:9px 14px" style-hover="background:rgba(255,255,255,0.06)">Copy</div>
+        <div style="display:flex; align-items:center; gap:8px; font:500 13px/1 inherit; color:#d7d7de; border:1px solid rgba(255,255,255,0.14); border-radius:7px; padding:9px 14px" style-hover="background:rgba(255,255,255,0.06)">Actions<span style="color:#6f6f78; font-size:10px">▾</span></div>
+        <div style="flex:1"></div>
+        <div style="font:400 11.5px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#6f6f78">polished by claude-sonnet-4.6 · transcribe 11.4s · polish 2.1s · audio kept 90 days</div>
+      </div>
+    </div>
+
+    <!-- light: email draft + actions menu -->
+    <div style="border:1px solid rgba(0,0,0,0.10); border-radius:12px; overflow:hidden; background:#fbfbf9; box-shadow:0 24px 60px rgba(0,0,0,0.14); color:#1d1d21">
+      <div style="display:flex; align-items:center; gap:14px; padding:12px 16px; background:#f1f0ed; border-bottom:1px solid rgba(0,0,0,0.08)">
+        <div style="display:flex; gap:8px">
+          <div style="width:11px; height:11px; border-radius:999px; background:#e05f52"></div>
+          <div style="width:11px; height:11px; border-radius:999px; background:#dfa73f"></div>
+          <div style="width:11px; height:11px; border-radius:999px; background:#5aa757"></div>
+        </div>
+        <div style="display:flex; align-items:baseline; gap:10px; margin-left:6px">
+          <div style="font:500 13px/1 inherit">Memo — ingest queue rethink</div>
+          <div style="font:400 12px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#86868e">18:07 · 28 Jul</div>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr">
+        <div style="padding:24px 26px; border-right:1px solid rgba(0,0,0,0.08); display:flex; flex-direction:column; gap:16px">
+          <div style="display:flex; align-items:center; gap:12px">
+            <div style="font:500 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#86868e; text-transform:uppercase">Raw transcript</div>
+            <div style="flex:1; height:1px; background:rgba(0,0,0,0.08)"></div>
+            <div style="font:400 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#9a9aa1">18:07 min</div>
+          </div>
+          <p style="margin:0; font:400 14.5px/1.7 inherit; color:#5c5c64; text-wrap:pretty">so thinking out loud about the ingest queue, right, the problem is we're batching every sixty seconds but during <span style="border-bottom:1px dotted #c98a4e">load-shedding</span> the box goes down mid-batch and we lose the window, um, Johannesburg stage four means we're down twice a day at predictable times so honestly we should just read the <span style="border-bottom:1px dotted #c98a4e">Eskom</span> schedule and flush the queue five minutes before each slot…</p>
+        </div>
+        <div style="padding:24px 26px; display:flex; flex-direction:column; gap:16px; position:relative">
+          <div style="display:flex; align-items:center; gap:12px">
+            <div style="font:500 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#3a3a40; text-transform:uppercase">Email draft</div>
+            <div style="flex:1; height:1px; background:rgba(0,0,0,0.08)"></div>
+            <div style="font:400 11px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#9a9aa1">tone: Mail → formal</div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:12px; font:400 14.5px/1.65 inherit; color:#26262b">
+            <div style="font:400 13px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; color:#86868e">To: Thandi · Subject: Ingest queue + load-shedding windows</div>
+            <p style="margin:0; text-wrap:pretty">Hi Thandi,</p>
+            <p style="margin:0; text-wrap:pretty">A thought on the ingest queue: we batch on a 60-second timer, so when the box drops mid-batch we lose the window entirely. With Stage 4 in Johannesburg the outages are twice a day at published times.</p>
+            <p style="margin:0; text-wrap:pretty">Proposal: read the Eskom schedule and force a flush five minutes before each slot, then resume on power-up. Happy to spike it after the auth PR lands.</p>
+          </div>
+
+          <div style="position:absolute; right:26px; top:64px; width:236px; background:rgba(252,252,250,0.98); border:1px solid rgba(0,0,0,0.10); border-radius:10px; box-shadow:0 18px 44px rgba(0,0,0,0.18); padding:6px; display:flex; flex-direction:column; gap:1px">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:7px 10px; border-radius:6px; font:400 13px/1 inherit; color:#26262b" style-hover="background:rgba(0,0,0,0.05)">Summary<span style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#9a9aa1">⌘1</span></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:7px 10px; border-radius:6px; font:400 13px/1 inherit; color:#26262b" style-hover="background:rgba(0,0,0,0.05)">Key Points<span style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#9a9aa1">⌘2</span></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:7px 10px; border-radius:6px; font:400 13px/1 inherit; color:#26262b" style-hover="background:rgba(0,0,0,0.05)">Action Items<span style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#9a9aa1">⌘3</span></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:7px 10px; border-radius:6px; font:400 13px/1 inherit; color:#26262b" style-hover="background:rgba(0,0,0,0.05)">Title<span style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#9a9aa1">⌘4</span></div>
+            <div style="height:1px; background:rgba(0,0,0,0.08); margin:4px 8px"></div>
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:7px 10px; border-radius:6px; background:rgba(0,0,0,0.06); font:500 13px/1 inherit; color:#1d1d21">Email Draft<span style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#86868e">⌘5</span></div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:12px; padding:14px 18px; border-top:1px solid rgba(0,0,0,0.08); background:#f1f0ed">
+        <div style="font:500 13px/1 inherit; color:#fbfbf9; background:#26262b; border-radius:7px; padding:9px 14px">Insert into Mail</div>
+        <div style="font:500 13px/1 inherit; color:#26262b; border:1px solid rgba(0,0,0,0.16); border-radius:7px; padding:9px 14px">Copy</div>
+        <div style="display:flex; align-items:center; gap:8px; font:500 13px/1 inherit; color:#26262b; border:1px solid rgba(0,0,0,0.16); border-radius:7px; padding:9px 14px; background:rgba(0,0,0,0.05)">Actions<span style="color:#86868e; font-size:10px">▾</span></div>
+        <div style="flex:1"></div>
+        <div style="font:400 11.5px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#86868e">polished by claude-sonnet-4.6 · transcribe 41.8s · polish 4.6s</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== 3. HISTORY ========== -->
+  <div style="display:flex; flex-direction:column; gap:28px">
+    <div style="display:flex; align-items:baseline; gap:14px; border-bottom:1px solid rgba(255,255,255,0.09); padding-bottom:12px">
+      <div style="font:500 13px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#6f6f78">03</div>
+      <h2 style="margin:0; font:500 19px/1.2 inherit; letter-spacing:-0.01em">History · an archive, not a feed</h2>
+    </div>
+
+    <div style="border:1px solid rgba(255,255,255,0.10); border-radius:12px; overflow:hidden; background:#16161a; box-shadow:0 30px 70px rgba(0,0,0,0.5)">
+      <div style="display:flex; align-items:center; gap:14px; padding:12px 16px; background:#1b1b1f; border-bottom:1px solid rgba(255,255,255,0.08)">
+        <div style="display:flex; gap:8px">
+          <div style="width:11px; height:11px; border-radius:999px; background:#e05f52"></div>
+          <div style="width:11px; height:11px; border-radius:999px; background:#dfa73f"></div>
+          <div style="width:11px; height:11px; border-radius:999px; background:#5aa757"></div>
+        </div>
+        <div style="font:500 13px/1 inherit; color:#d7d7de; margin-left:6px">History</div>
+        <div style="flex:1"></div>
+        <div style="font:400 11.5px/1 ui-monospace, 'SF Mono', Menlo, monospace; color:#6f6f78">1,284 recordings · 41.2 GB · 216 h</div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:420px 1fr; min-height:520px">
+        <div style="border-right:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column">
+          <div style="padding:14px 16px; border-bottom:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:12px">
+            <div style="display:flex; align-items:center; gap:10px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.09); border-radius:8px; padding:8px 12px">
+              <div style="width:11px; height:11px; border-radius:999px; border:1.5px solid #6f6f78; box-sizing:border-box"></div>
+              <div style="font:400 13px/1 inherit; color:#d7d7de">rate limiter</div>
+              <div style="flex:1"></div>
+              <div style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#6f6f78">7 results</div>
+            </div>
+            <div style="display:flex; gap:8px">
+              <div style="font:400 11.5px/1 inherit; color:#c8c8d0; background:rgba(255,255,255,0.08); border-radius:999px; padding:5px 10px">All</div>
+              <div style="font:400 11.5px/1 inherit; color:#8b8b93; border:1px solid rgba(255,255,255,0.10); border-radius:999px; padding:5px 10px">Memos</div>
+              <div style="font:400 11.5px/1 inherit; color:#8b8b93; border:1px solid rgba(255,255,255,0.10); border-radius:999px; padding:5px 10px">Dictation</div>
+              <div style="font:400 11.5px/1 inherit; color:#8b8b93; border:1px solid rgba(255,255,255,0.10); border-radius:999px; padding:5px 10px">Audio expiring</div>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column">
+            <sc-for list="{{ history }}" as="h" hint-placeholder-count="6">
+              <div style="display:flex; flex-direction:column; gap:5px; padding:14px 16px; border-bottom:1px solid rgba(255,255,255,0.06); background:{{ h.bg }}" style-hover="background:rgba(255,255,255,0.04)">
+                <div style="display:flex; align-items:baseline; gap:10px">
+                  <div style="font:500 13.5px/1.3 inherit; color:#e4e4ea; flex:1">{{ h.title }}</div>
+                  <div style="font:400 11.5px/1 ui-monospace, Menlo, monospace; color:#6f6f78; font-variant-numeric:tabular-nums">{{ h.dur }}</div>
+                </div>
+                <div style="font:400 12.5px/1.5 inherit; color:#8b8b93; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{{ h.first }}</div>
+                <div style="display:flex; align-items:center; gap:8px; font:400 11px/1 ui-monospace, Menlo, monospace; color:#5f5f67">{{ h.date }} · {{ h.audio }}</div>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column">
+          <div style="padding:26px 28px; display:flex; flex-direction:column; gap:18px; border-bottom:1px solid rgba(255,255,255,0.08)">
+            <div style="display:flex; align-items:flex-start; gap:16px">
+              <div style="display:flex; flex-direction:column; gap:6px; flex:1">
+                <div style="font:500 20px/1.25 inherit; letter-spacing:-0.01em; color:#eaeaf0">Standup — deploy + rate limiter</div>
+                <div style="font:400 12px/1 ui-monospace, Menlo, monospace; color:#6f6f78">29 Jul 2026, 08:14 SAST · 6:42 · Slack · claude-sonnet-4.6</div>
+              </div>
+              <div style="display:flex; gap:8px">
+                <div style="font:500 12.5px/1 inherit; color:#d7d7de; border:1px solid rgba(255,255,255,0.14); border-radius:7px; padding:8px 12px" style-hover="background:rgba(255,255,255,0.06)">Re-polish</div>
+                <div style="font:500 12.5px/1 inherit; color:#d7d7de; border:1px solid rgba(255,255,255,0.14); border-radius:7px; padding:8px 12px" style-hover="background:rgba(255,255,255,0.06)">Re-transcribe</div>
+                <div style="font:500 12.5px/1 inherit; color:#d89a8a; border:1px solid rgba(216,154,138,0.3); border-radius:7px; padding:8px 12px" style-hover="background:rgba(216,154,138,0.1)">Delete…</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); border-radius:9px; padding:12px 14px">
+              <div style="width:26px; height:26px; border-radius:999px; border:1px solid rgba(255,255,255,0.22); display:flex; align-items:center; justify-content:center; font:400 11px/1 inherit; color:#d7d7de">▶</div>
+              <div style="display:flex; align-items:flex-end; gap:2px; height:26px; flex:1">
+                <sc-for list="{{ barsWide }}" as="b" hint-placeholder-count="90">
+                  <div style="width:2px; border-radius:1px; background:rgba(255,255,255,0.22); height:{{ b }}px"></div>
+                </sc-for>
+              </div>
+              <div style="font:400 11.5px/1 ui-monospace, Menlo, monospace; color:#8b8b93">0:00 / 6:42</div>
+            </div>
+            <p style="margin:0; font:400 14.5px/1.7 inherit; color:#b9b9c2; max-width:760px; text-wrap:pretty">Yesterday: finished the deploy script for the Python backend and cleared the staging migration issue — Alembic was picking up the old head, so I pinned the revision and re-ran it. Today: getting the rate limiter merged, done bar the Redis config. Blocked on Thandi's review of the auth PR…</p>
+          </div>
+
+          <div style="padding:24px 28px; display:flex; flex-direction:column; gap:16px">
+            <div style="display:flex; align-items:center; gap:12px">
+              <div style="font:500 11px/1 ui-monospace, Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase">Retention</div>
+              <div style="flex:1; height:1px; background:rgba(255,255,255,0.08)"></div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px">
+              <div style="display:flex; flex-direction:column; gap:10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:16px">
+                <div style="display:flex; justify-content:space-between; align-items:baseline">
+                  <div style="font:500 13px/1 inherit; color:#e4e4ea">Transcripts</div>
+                  <div style="font:400 12px/1 ui-monospace, Menlo, monospace; color:#9dc4a6">kept forever</div>
+                </div>
+                <div style="font:400 12.5px/1.5 inherit; color:#8b8b93">Plain text + JSON in ~/OnlyVoice/transcripts. 41 MB total.</div>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:16px">
+                <div style="display:flex; justify-content:space-between; align-items:baseline">
+                  <div style="font:500 13px/1 inherit; color:#e4e4ea">Audio</div>
+                  <div style="font:400 12px/1 ui-monospace, Menlo, monospace; color:#c8c8d0">90 days</div>
+                </div>
+                <div style="display:flex; align-items:center; gap:10px">
+                  <div style="flex:1; height:3px; border-radius:2px; background:rgba(255,255,255,0.12); position:relative">
+                    <div style="position:absolute; left:0; top:0; bottom:0; width:38%; background:#c8c8d0; border-radius:2px"></div>
+                    <div style="position:absolute; left:38%; top:-4px; width:11px; height:11px; border-radius:999px; background:#f0f0f4; box-shadow:0 1px 3px rgba(0,0,0,0.5)"></div>
+                  </div>
+                  <div style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#6f6f78">7d · 30d · 90d · 1y · ∞</div>
+                </div>
+                <div style="font:400 12.5px/1.5 inherit; color:#8b8b93">Deletion is local and permanent. Nothing was ever copied elsewhere.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== 4. MENU BAR + SETTINGS ========== -->
+  <div style="display:flex; flex-direction:column; gap:28px">
+    <div style="display:flex; align-items:baseline; gap:14px; border-bottom:1px solid rgba(255,255,255,0.09); padding-bottom:12px">
+      <div style="font:500 13px/1 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing:0.1em; color:#6f6f78">04</div>
+      <h2 style="margin:0; font:500 19px/1.2 inherit; letter-spacing:-0.01em">Menu bar &amp; settings</h2>
+    </div>
+
+    <div style="display:grid; grid-template-columns:340px 1fr; gap:22px; align-items:start">
+      <div style="display:flex; flex-direction:column; gap:22px">
+        <div style="display:flex; flex-direction:column; gap:14px; background:#141416; border:1px solid rgba(255,255,255,0.07); border-radius:12px; padding:20px">
+          <div style="font:400 11px/1 ui-monospace, Menlo, monospace; letter-spacing:0.06em; color:#6f6f78; text-transform:uppercase">Menu-bar icon states</div>
+          <div style="display:flex; gap:10px">
+            <div style="display:flex; flex-direction:column; align-items:center; gap:8px; flex:1">
+              <div style="width:100%; height:34px; background:#1f1f23; border-radius:7px; display:flex; align-items:center; justify-content:center">
+                <div style="width:13px; height:13px; border-radius:999px; border:1.5px solid #9a9aa3; box-sizing:border-box"></div>
+              </div>
+              <div style="font:400 10.5px/1 ui-monospace, Menlo, monospace; color:#6f6f78">idle</div>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:8px; flex:1">
+              <div style="width:100%; height:34px; background:#1f1f23; border-radius:7px; display:flex; align-items:center; justify-content:center">
+                <div style="width:13px; height:13px; border-radius:999px; background:{{ rec }}"></div>
+              </div>
+              <div style="font:400 10.5px/1 ui-monospace, Menlo, monospace; color:#6f6f78">recording</div>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:8px; flex:1">
+              <div style="width:100%; height:34px; background:#1f1f23; border-radius:7px; display:flex; align-items:center; justify-content:center">
+                <div style="width:13px; height:13px; border-radius:999px; border:1.5px solid #d8a06a; box-sizing:border-box; display:flex; align-items:center; justify-content:center; font:600 9px/1 inherit; color:#d8a06a">!</div>
+              </div>
+              <div style="font:400 10.5px/1 ui-monospace, Menlo, monospace; color:#6f6f78">attention</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="background:rgba(24,24,28,0.98); border:1px solid rgba(255,255,255,0.10); border-radius:12px; box-shadow:0 24px 56px rgba(0,0,0,0.55); padding:8px; display:flex; flex-direction:column; gap:2px">
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px 6px">
+            <div style="font:500 12px/1 inherit; color:#c8c8d0">OnlyVoice</div>
+            <div style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#5f5f67">idle</div>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; border-radius:7px; background:rgba(255,255,255,0.05)">
+            <div style="font:400 13px/1 inherit; color:#e4e4ea">Start dictation</div>
+            <div style="font:400 11.5px/1 ui-monospace, Menlo, monospace; color:#8b8b93">⌥Space</div>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; border-radius:7px" style-hover="background:rgba(255,255,255,0.05)">
+            <div style="font:400 13px/1 inherit; color:#e4e4ea">Long-memo mode</div>
+            <div style="width:30px; height:18px; border-radius:999px; background:{{ rec }}; position:relative"><div style="position:absolute; right:2px; top:2px; width:14px; height:14px; border-radius:999px; background:#fff"></div></div>
+          </div>
+          <div style="height:1px; background:rgba(255,255,255,0.08); margin:6px 10px"></div>
+          <div style="font:400 10.5px/1 ui-monospace, Menlo, monospace; letter-spacing:0.06em; color:#5f5f67; text-transform:uppercase; padding:6px 10px">Recent</div>
+          <sc-for list="{{ recent }}" as="r" hint-placeholder-count="3">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:7px 10px; border-radius:7px" style-hover="background:rgba(255,255,255,0.05)">
+              <div style="font:400 12.5px/1.3 inherit; color:#c8c8d0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{{ r.title }}</div>
+              <div style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#5f5f67; flex:none">{{ r.dur }}</div>
+            </div>
+          </sc-for>
+          <div style="height:1px; background:rgba(255,255,255,0.08); margin:6px 10px"></div>
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; border-radius:7px" style-hover="background:rgba(255,255,255,0.05)"><div style="font:400 13px/1 inherit; color:#e4e4ea">History…</div><div style="font:400 11.5px/1 ui-monospace, Menlo, monospace; color:#8b8b93">⌘Y</div></div>
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; border-radius:7px" style-hover="background:rgba(255,255,255,0.05)"><div style="font:400 13px/1 inherit; color:#e4e4ea">Settings…</div><div style="font:400 11.5px/1 ui-monospace, Menlo, monospace; color:#8b8b93">⌘,</div></div>
+          <div style="display:flex; align-items:center; gap:8px; padding:8px 10px; margin-top:2px; border-top:1px solid rgba(255,255,255,0.06)">
+            <div style="width:5px; height:5px; border-radius:999px; background:#7fb08a"></div>
+            <div style="font:400 11px/1.4 ui-monospace, Menlo, monospace; color:#7f9c86">audio never leaves this Mac</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- settings window -->
+      <div style="border:1px solid rgba(255,255,255,0.10); border-radius:12px; overflow:hidden; background:#16161a; box-shadow:0 30px 70px rgba(0,0,0,0.5)">
+        <div style="display:flex; align-items:center; gap:14px; padding:12px 16px; background:#1b1b1f; border-bottom:1px solid rgba(255,255,255,0.08)">
+          <div style="display:flex; gap:8px">
+            <div style="width:11px; height:11px; border-radius:999px; background:#e05f52"></div>
+            <div style="width:11px; height:11px; border-radius:999px; background:#dfa73f"></div>
+            <div style="width:11px; height:11px; border-radius:999px; background:#3a3a40"></div>
+          </div>
+          <div style="font:500 13px/1 inherit; color:#d7d7de; margin-left:6px">Settings</div>
+        </div>
+        <div style="display:grid; grid-template-columns:196px 1fr; min-height:600px">
+          <div style="border-right:1px solid rgba(255,255,255,0.08); padding:14px 10px; display:flex; flex-direction:column; gap:2px">
+            <sc-for list="{{ tabs }}" as="t" hint-placeholder-count="7">
+              <div style="padding:8px 12px; border-radius:7px; font:400 13px/1 inherit; color:{{ t.color }}; background:{{ t.bg }}" style-hover="background:rgba(255,255,255,0.05)">{{ t.name }}</div>
+            </sc-for>
+          </div>
+
+          <div style="padding:26px 28px; display:flex; flex-direction:column; gap:30px">
+            <div style="display:flex; flex-direction:column; gap:14px">
+              <div style="display:flex; align-items:center; gap:12px">
+                <div style="font:500 11px/1 ui-monospace, Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase">Network</div>
+                <div style="flex:1; height:1px; background:rgba(255,255,255,0.08)"></div>
+                <div style="display:flex; align-items:center; gap:8px; background:rgba(95,143,106,0.14); border-radius:999px; padding:4px 10px">
+                  <div style="width:5px; height:5px; border-radius:999px; background:#7fb08a"></div>
+                  <div style="font:400 11px/1 ui-monospace, Menlo, monospace; color:#9dc4a6">default deny</div>
+                </div>
+              </div>
+              <div style="border:1px solid rgba(255,255,255,0.08); border-radius:10px; overflow:hidden">
+                <div style="display:grid; grid-template-columns:1.1fr 1.4fr 100px; gap:12px; padding:10px 14px; background:rgba(255,255,255,0.03); font:400 10.5px/1 ui-monospace, Menlo, monospace; letter-spacing:0.06em; color:#6f6f78; text-transform:uppercase">
+                  <div>Host</div><div>Purpose</div><div>Payload</div>
+                </div>
+                <sc-for list="{{ network }}" as="n" hint-placeholder-count="4">
+                  <div style="display:grid; grid-template-columns:1.1fr 1.4fr 100px; gap:12px; padding:12px 14px; border-top:1px solid rgba(255,255,255,0.06); align-items:center">
+                    <div style="font:400 12.5px/1 ui-monospace, Menlo, monospace; color:#d7d7de">{{ n.host }}</div>
+                    <div style="font:400 12.5px/1.4 inherit; color:#8b8b93">{{ n.purpose }}</div>
+                    <div style="font:400 11.5px/1 ui-monospace, Menlo, monospace; color:{{ n.color }}">{{ n.payload }}</div>
+                  </div>
+                </sc-for>
+              </div>
+              <div style="display:flex; align-items:center; gap:10px; background:rgba(95,143,106,0.10); border:1px solid rgba(127,176,138,0.22); border-radius:9px; padding:12px 14px">
+                <div style="width:6px; height:6px; border-radius:999px; background:#7fb08a"></div>
+                <div style="font:400 13px/1.5 inherit; color:#a9cbb1">Audio files are never sent anywhere. Polishing uploads text only, and only after the recording is on disk.</div>
+              </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:26px">
+              <div style="display:flex; flex-direction:column; gap:14px">
+                <div style="font:500 11px/1 ui-monospace, Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase">Hotkeys</div>
+                <div style="display:flex; flex-direction:column; gap:8px">
+                  <sc-for list="{{ hotkeys }}" as="k" hint-placeholder-count="4">
+                    <div style="display:flex; justify-content:space-between; align-items:center; padding:9px 12px; border:1px solid rgba(255,255,255,0.08); border-radius:8px">
+                      <div style="font:400 13px/1 inherit; color:#d7d7de">{{ k.name }}</div>
+                      <div style="font:500 12px/1 ui-monospace, Menlo, monospace; color:#c8c8d0; background:rgba(255,255,255,0.07); border-radius:5px; padding:5px 8px">{{ k.key }}</div>
+                    </div>
+                  </sc-for>
+                </div>
+                <div style="font:500 11px/1 ui-monospace, Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase; margin-top:6px">Insert vs. review</div>
+                <div style="display:flex; flex-direction:column; gap:10px; border:1px solid rgba(255,255,255,0.08); border-radius:9px; padding:14px">
+                  <div style="display:flex; justify-content:space-between; align-items:baseline">
+                    <div style="font:400 12.5px/1 inherit; color:#8b8b93">Open review above</div>
+                    <div style="font:500 13px/1 ui-monospace, Menlo, monospace; color:#e4e4ea">45 s</div>
+                  </div>
+                  <div style="height:3px; border-radius:2px; background:rgba(255,255,255,0.12); position:relative">
+                    <div style="position:absolute; left:0; top:0; bottom:0; width:28%; background:#c8c8d0; border-radius:2px"></div>
+                    <div style="position:absolute; left:28%; top:-4px; width:11px; height:11px; border-radius:999px; background:#f0f0f4; box-shadow:0 1px 3px rgba(0,0,0,0.5)"></div>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; font:400 10.5px/1 ui-monospace, Menlo, monospace; color:#5f5f67"><div>10s</div><div>2m</div><div>always review</div></div>
+                </div>
+                <div style="font:500 11px/1 ui-monospace, Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase; margin-top:6px">Models</div>
+                <div style="display:flex; flex-direction:column; gap:8px">
+                  <div style="display:flex; justify-content:space-between; align-items:center; padding:9px 12px; border:1px solid rgba(255,255,255,0.08); border-radius:8px">
+                    <div style="font:400 13px/1 inherit; color:#d7d7de">Transcription</div>
+                    <div style="font:400 12px/1 ui-monospace, Menlo, monospace; color:#9dc4a6">whisper-large-v3 · local ▾</div>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; align-items:center; padding:9px 12px; border:1px solid rgba(255,255,255,0.08); border-radius:8px">
+                    <div style="font:400 13px/1 inherit; color:#d7d7de">Polish</div>
+                    <div style="font:400 12px/1 ui-monospace, Menlo, monospace; color:#c8c8d0">claude-sonnet-4.6 ▾</div>
+                  </div>
+                </div>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:14px">
+                <div style="font:500 11px/1 ui-monospace, Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase">Dictionary · 148 entries</div>
+                <div style="display:flex; flex-wrap:wrap; gap:7px; border:1px solid rgba(255,255,255,0.08); border-radius:9px; padding:14px">
+                  <sc-for list="{{ dictionary }}" as="d" hint-placeholder-count="12">
+                    <div style="font:400 12px/1 ui-monospace, Menlo, monospace; color:#c8c8d0; background:rgba(255,255,255,0.06); border-radius:6px; padding:5px 8px">{{ d }}</div>
+                  </sc-for>
+                  <div style="font:400 12px/1 ui-monospace, Menlo, monospace; color:#6f6f78; border:1px dashed rgba(255,255,255,0.16); border-radius:6px; padding:5px 8px">+ add</div>
+                </div>
+                <div style="font:500 11px/1 ui-monospace, Menlo, monospace; letter-spacing:0.1em; color:#8b8b93; text-transform:uppercase; margin-top:6px">Per-app tone</div>
+                <div style="border:1px solid rgba(255,255,255,0.08); border-radius:9px; overflow:hidden">
+                  <sc-for list="{{ tones }}" as="t" hint-placeholder-count="5">
+                    <div style="display:grid; grid-template-columns:1fr 108px; gap:12px; align-items:center; padding:11px 14px; border-bottom:1px solid rgba(255,255,255,0.06)">
+                      <div style="display:flex; flex-direction:column; gap:3px">
+                        <div style="font:400 13px/1 inherit; color:#d7d7de">{{ t.app }}</div>
+                        <div style="font:400 11.5px/1.3 inherit; color:#6f6f78">{{ t.note }}</div>
+                      </div>
+                      <div style="font:400 12px/1 ui-monospace, Menlo, monospace; color:#c8c8d0; text-align:right">{{ t.tone }} ▾</div>
+                    </div>
+                  </sc-for>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer style="display:flex; align-items:center; gap:12px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.09)">
+    <div style="width:6px; height:6px; border-radius:999px; background:#7fb08a"></div>
+    <div style="font:400 13px/1.5 inherit; color:#8b8b93">Every surface states the same fact once, quietly: the recording is already on disk, and the audio stays on this Mac.</div>
+  </footer>
+</section>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;recordColor&quot;:{&quot;editor&quot;:&quot;color&quot;,&quot;default&quot;:&quot;#d0705f&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;options&quot;:[&quot;#d0705f&quot;,&quot;#c98a4e&quot;,&quot;#5f8f6a&quot;,&quot;#7f9fd0&quot;],&quot;section&quot;:&quot;HUD&quot;}}">
+class Component extends DCLogic {
+  wave(n, seed, min, max) {
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const t = (Math.sin(i * seed) + Math.sin(i * seed * 2.7 + 1.3)) / 2;
+      out.push(Math.round(min + ((t + 1) / 2) * (max - min)));
+    }
+    return out;
+  }
+  renderVals() {
+    const rec = this.props.recordColor ?? '#d0705f';
+    return {
+      rec,
+      barsLoud: this.wave(34, 0.9, 3, 18),
+      barsQuiet: this.wave(34, 0.62, 2, 9),
+      barsMemo: this.wave(48, 1.15, 3, 20),
+      barsWide: this.wave(90, 0.78, 3, 24),
+      history: [
+        { title: 'Standup — deploy + rate limiter', dur: '6:42', first: 'okay so um standup — yesterday I finished the deploy script for the Python backend…', date: '29 Jul 08:14', audio: 'audio 90d', bg: 'rgba(255,255,255,0.06)' },
+        { title: 'Memo — ingest queue rethink', dur: '18:07', first: 'so thinking out loud about the ingest queue, the problem is we batch every sixty seconds…', date: '28 Jul 18:07', audio: 'audio 89d', bg: 'transparent' },
+        { title: 'Load-shedding plan for the week', dur: '4:11', first: 'Johannesburg is on stage four from Tuesday so the deploy windows move to early morning…', date: '27 Jul 06:52', audio: 'audio 88d', bg: 'transparent' },
+        { title: 'Cursor — auth refactor notes', dur: '2:38', first: 'pull the token refresh out of the middleware and put it behind an interface so tests can…', date: '26 Jul 22:04', audio: 'audio 87d', bg: 'transparent' },
+        { title: 'Follow-up after Thandi call', dur: '3:20', first: 'she wants the rate limiter numbers before Thursday, and she flagged the retry storm we saw…', date: '24 Jul 15:31', audio: 'audio 85d', bg: 'transparent' },
+        { title: 'Memo — pricing for the side project', dur: '12:55', first: 'right so if I charge in rands the card fees eat the margin on the small tier, which means…', date: '21 Jul 20:18', audio: 'expires in 8d', bg: 'transparent' }
+      ],
+      recent: [
+        { title: 'Standup — deploy + rate limiter', dur: '6:42' },
+        { title: 'Memo — ingest queue rethink', dur: '18:07' },
+        { title: 'Load-shedding plan for the week', dur: '4:11' }
+      ],
+      tabs: [
+        { name: 'General', bg: 'transparent', color: '#c8c8d0' },
+        { name: 'Hotkeys', bg: 'transparent', color: '#c8c8d0' },
+        { name: 'Dictation', bg: 'transparent', color: '#c8c8d0' },
+        { name: 'Dictionary', bg: 'transparent', color: '#c8c8d0' },
+        { name: 'Tone presets', bg: 'transparent', color: '#c8c8d0' },
+        { name: 'Models', bg: 'transparent', color: '#c8c8d0' },
+        { name: 'Network', bg: 'rgba(255,255,255,0.08)', color: '#f0f0f4' },
+        { name: 'Storage', bg: 'transparent', color: '#c8c8d0' }
+      ],
+      network: [
+        { host: 'api.anthropic.com', purpose: 'Polish + Actions — transcript text', payload: 'text only', color: '#c8c8d0' },
+        { host: 'onlyvoice.app', purpose: 'Update check (weekly, no identifiers)', payload: 'version', color: '#c8c8d0' },
+        { host: '127.0.0.1:9111', purpose: 'Local whisper server', payload: 'on-device', color: '#9dc4a6' },
+        { host: 'everything else', purpose: 'No outbound connection permitted', payload: 'denied', color: '#6f6f78' },
+        { host: 'audio files', purpose: 'Recordings and waveform data', payload: 'never sent', color: '#9dc4a6' }
+      ],
+      hotkeys: [
+        { name: 'Push-to-talk dictation', key: '⌥Space' },
+        { name: 'Start long memo', key: '⌥⇧M' },
+        { name: 'Insert last polished text', key: '⌥⌘V' },
+        { name: 'Open review window', key: '⌥⌘R' }
+      ],
+      dictionary: ['Alembic', 'Thandi', 'Eskom', 'load-shedding', 'Cursor', 'SAST', 'Gauteng', 'pgbouncer', 'Redis', 'Sonnet', 'Braamfontein', 'idempotency', 'Fynbos', 'Zoho'],
+      tones: [
+        { app: 'Slack', note: 'lowercase, contractions, no sign-off', tone: 'casual' },
+        { app: 'Mail', note: 'full sentences, greeting + sign-off', tone: 'formal' },
+        { app: 'Cursor', note: 'terse, code terms preserved verbatim', tone: 'technical' },
+        { app: 'Notes', note: 'keep my phrasing, fix grammar only', tone: 'verbatim+' },
+        { app: 'Everything else', note: 'clean prose, no embellishment', tone: 'neutral' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>
