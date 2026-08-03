@@ -1,0 +1,6 @@
+# DECISIONS #7: macOS 14 (Sonoma) is the supported floor. Without this pin,
+# native deps (whisper.cpp/ggml) compile against the host SDK's default
+# (macOS 15) and reference Metal symbols that don't exist on 14 — the binary
+# then dies at dyld load time.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"

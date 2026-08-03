@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["src-tauri", "crates/ov-audio", "crates/ov-store", "crates/ov-asr", "crates/ov-mac"]
+
+[workspace.package]
+edition = "2021"
+
+[profile.release]
+lto = true
+codegen-units = 1
