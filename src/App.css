@@ -225,6 +225,10 @@ h2 {
   background: rgba(223, 167, 63, 0.15);
   color: var(--amber);
 }
+.badge-live {
+  background: rgba(224, 95, 82, 0.15);
+  color: var(--red);
+}
 
 /* Review */
 .back {

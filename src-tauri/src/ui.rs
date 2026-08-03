@@ -8,6 +8,16 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::pipeline;
 use crate::state::AppState;
 
+/// The one thing the UI must never touch: the recording being captured
+/// right now (CLAUDE.md invariant #1 — deleting it would rip chunk files
+/// out from under the live writer).
+fn guard_not_live(state: &AppState, id: &str) -> Result<(), String> {
+    if state.live_recording_id().as_deref() == Some(id) {
+        return Err("this recording is still in progress".into());
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct RecordingRow {
     pub id: String,
@@ -24,6 +34,8 @@ pub struct RecordingRow {
 #[derive(Serialize)]
 pub struct RecordingDetail {
     pub row: RecordingRow,
+    pub transcript_id: Option<String>,
+    /// Display text: the user's saved edit when present, else engine output.
     pub transcript: Option<String>,
     pub segments_json: Option<String>,
     pub session_dir: String,
@@ -86,16 +98,36 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
     let latest = transcripts.last();
     Ok(RecordingDetail {
         row: row_from(&store, &state.account_id, &rec),
-        transcript: latest.map(|t| t.text.clone()),
+        transcript_id: latest.map(|t| t.id.clone()),
+        transcript: latest.map(|t| t.edited_text.clone().unwrap_or_else(|| t.text.clone())),
         segments_json: latest.and_then(|t| t.segments_json.clone()),
         session_dir: rec.session_dir.clone(),
     })
+}
+
+/// Persist a review-window edit (VERIFY §4: edits survive relaunch).
+#[tauri::command]
+pub fn ui_save_transcript_edit(
+    app: AppHandle,
+    transcript_id: String,
+    text: String,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock().unwrap();
+    store
+        .save_transcript_edit(&state.account_id, &transcript_id, &text)
+        .map_err(|e| e.to_string())
 }
 
 /// Delete a recording: DB row (cascades) AND its audio directory.
 #[tauri::command]
 pub fn ui_delete_recording(app: AppHandle, id: String) -> Result<(), String> {
     let state = app.state::<AppState>();
+    guard_not_live(&state, &id)?;
+    // Defense-in-depth: ids are UUIDs; refuse anything path-like outright.
+    if id.contains('/') || id.contains("..") {
+        return Err("invalid recording id".into());
+    }
     let session_dir = state.recordings_dir.join(&id);
     {
         let store = state.store.lock().unwrap();
@@ -113,7 +145,22 @@ pub fn ui_delete_recording(app: AppHandle, id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn ui_retranscribe(app: AppHandle, id: String) -> Result<(), String> {
+    retranscribe_impl(app, id, false)
+}
+
+/// Retry from the HUD's error pill: same as re-transcribe, plus the HUD
+/// lifecycle — clear the fault pin and re-arm click-through server-side
+/// (ordering with mark_failed matters; the frontend must not race it), and
+/// dismiss the pill once a successful retry completes.
+#[tauri::command]
+pub fn ui_retry(app: AppHandle, id: String) -> Result<(), String> {
+    retranscribe_impl(app, id, true)
+}
+
+fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
     let state = app.state::<AppState>();
+    guard_not_live(&state, &id)?;
     let rec = {
         let store = state.store.lock().unwrap();
         let rec = store
@@ -127,18 +174,29 @@ pub fn ui_retranscribe(app: AppHandle, id: String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         rec
     };
+    if hud {
+        // Unpin now; a re-failure inside process_session re-pins via
+        // mark_failed (which also lifts click-through again — after this).
+        state.hud_fault.store(false, Ordering::SeqCst);
+        if let Some(w) = app.get_webview_window("hud") {
+            let _ = w.set_ignore_cursor_events(true);
+        }
+    }
     let handle = app.clone();
     std::thread::spawn(move || {
-        pipeline::process_session(&handle, &rec.id, rec.duration_secs, None, rec.faulted, false);
+        pipeline::process_session(&handle, &rec.id, rec.duration_secs, None, rec.faulted, false, false);
         let _ = handle.emit("ov://history-changed", ());
+        if hud {
+            let state = handle.state::<AppState>();
+            // Success ⇒ hud_fault still clear ⇒ dismiss the pill. A re-fault
+            // set it back and the pill (re-pinned, clickable) stays.
+            if !state.hud_fault.load(Ordering::SeqCst) && !state.is_recording() {
+                let _ = handle.emit("ov://state", "idle");
+                pipeline::hud_hide(&handle);
+            }
+        }
     });
     Ok(())
-}
-
-/// Retry a failed transcription (HUD "Retry now" and history).
-#[tauri::command]
-pub fn ui_retry(app: AppHandle, id: String) -> Result<(), String> {
-    ui_retranscribe(app, id)
 }
 
 #[tauri::command]

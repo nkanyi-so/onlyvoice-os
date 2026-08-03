@@ -17,6 +17,94 @@ use crate::state::{AppState, EngineSlot};
 /// giving up (the row stays reconcilable — it is retried next launch).
 const ENGINE_WAIT: Duration = Duration::from_secs(180);
 
+// ── delivery routing (pure, unit-tested — VERIFY §4) ───────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// Paste at the cursor of the app the user dictated in.
+    Insert,
+    /// Open the review window (long / suspect / forced).
+    Review,
+    /// Leave on the clipboard with a notice (app switched mid-transcription).
+    Clipboard,
+}
+
+/// The delivery decision, isolated from I/O. `threshold_secs <= 0` means
+/// "always review".
+#[allow(clippy::too_many_arguments)]
+pub fn decide_route(
+    chunk_gaps: u32,
+    faulted: bool,
+    flagged: bool,
+    force_review: bool,
+    duration_secs: f64,
+    threshold_secs: f64,
+    app_switched: bool,
+) -> Route {
+    if force_review
+        || chunk_gaps > 0
+        || faulted
+        || flagged
+        || threshold_secs <= 0.0
+        || duration_secs > threshold_secs
+    {
+        return Route::Review;
+    }
+    if app_switched {
+        return Route::Clipboard;
+    }
+    Route::Insert
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::{decide_route, Route};
+
+    #[test]
+    fn short_clean_dictation_inserts() {
+        assert_eq!(decide_route(0, false, false, false, 8.0, 45.0, false), Route::Insert);
+    }
+
+    #[test]
+    fn long_recordings_review() {
+        assert_eq!(decide_route(0, false, false, false, 46.0, 45.0, false), Route::Review);
+    }
+
+    #[test]
+    fn threshold_boundary_inserts() {
+        assert_eq!(decide_route(0, false, false, false, 45.0, 45.0, false), Route::Insert);
+    }
+
+    #[test]
+    fn suspect_text_never_auto_inserts() {
+        // DECISIONS #11: flagged, faulted, or gapped transcripts get eyes.
+        assert_eq!(decide_route(0, false, true, false, 5.0, 45.0, false), Route::Review);
+        assert_eq!(decide_route(0, true, false, false, 5.0, 45.0, false), Route::Review);
+        assert_eq!(decide_route(1, false, false, false, 5.0, 45.0, false), Route::Review);
+    }
+
+    #[test]
+    fn modifier_forces_review_even_when_short_and_clean() {
+        assert_eq!(decide_route(0, false, false, true, 3.0, 45.0, false), Route::Review);
+    }
+
+    #[test]
+    fn always_review_threshold() {
+        assert_eq!(decide_route(0, false, false, false, 1.0, 0.0, false), Route::Review);
+    }
+
+    #[test]
+    fn app_switch_goes_to_clipboard_not_wrong_app() {
+        assert_eq!(decide_route(0, false, false, false, 8.0, 45.0, true), Route::Clipboard);
+    }
+
+    #[test]
+    fn review_outranks_app_switch() {
+        // A long recording that also saw an app switch still opens review.
+        assert_eq!(decide_route(0, false, false, false, 90.0, 45.0, true), Route::Review);
+    }
+}
+
 // ── HUD ────────────────────────────────────────────────────────────────────
 
 /// Show the HUD pill bottom-center of the monitor with the cursor.
@@ -25,11 +113,14 @@ pub fn hud_show(app: &AppHandle) {
         return;
     };
     if let Ok(Some(monitor)) = w.current_monitor() {
+        // monitor.size()/position() are PHYSICAL px; the window's configured
+        // 360×84 is logical — scale before mixing (Retina = 2x on the M3).
+        let scale = monitor.scale_factor();
         let size = monitor.size();
         let pos = monitor.position();
-        let (ww, wh) = (360.0, 84.0);
+        let (ww, wh) = (360.0 * scale, 84.0 * scale);
         let x = pos.x as f64 + (size.width as f64 - ww) / 2.0;
-        let y = pos.y as f64 + size.height as f64 - wh - 78.0; // ~12pt above dock
+        let y = pos.y as f64 + size.height as f64 - wh - 78.0 * scale; // ~12pt above dock
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
     let _ = w.set_ignore_cursor_events(true); // click-through by default
@@ -59,7 +150,7 @@ fn open_review(app: &AppHandle, recording_id: &str, target: Option<FrontmostApp>
 }
 
 /// Recordings at or under this many seconds insert at the cursor; longer
-/// ones go to the clipboard (review window arrives with the UI phase).
+/// ones open the review window. `0` = always review.
 const DEFAULT_INSERT_THRESHOLD_SECS: f64 = 45.0;
 
 // ── commands (frontend) ────────────────────────────────────────────────────
@@ -71,7 +162,7 @@ pub fn cmd_start(app: AppHandle) {
 
 #[tauri::command]
 pub fn cmd_stop(app: AppHandle) {
-    stop_and_process(app);
+    stop_and_process(app, false);
 }
 
 #[tauri::command]
@@ -119,6 +210,9 @@ pub fn start_recording(app: AppHandle) {
             *state.pressed_at.lock().unwrap() = Some(Instant::now());
             *slot = Some(recorder);
             drop(slot);
+            state
+                .hud_fault
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             let _ = app.emit("ov://state", "recording");
             hud_show(&app);
 
@@ -170,7 +264,7 @@ pub fn start_recording(app: AppHandle) {
                     .unwrap_or(true);
                 if finished {
                     if state.is_recording() {
-                        stop_and_process(watch.clone());
+                        stop_and_process(watch.clone(), false);
                     }
                     return;
                 }
@@ -203,7 +297,7 @@ pub fn stop_for_quit(app: &AppHandle) {
     }
 }
 
-pub fn stop_and_process(app: AppHandle) {
+pub fn stop_and_process(app: AppHandle, force_review: bool) {
     let state = app.state::<AppState>();
     let Some(recorder) = state.recorder.lock().unwrap().take() else {
         return;
@@ -241,14 +335,17 @@ pub fn stop_and_process(app: AppHandle) {
             summary.duration_secs,
             target,
             summary.faulted,
+            force_review,
             true,
         );
         let _ = app.emit("ov://state", "idle");
-        // Leave the pill up briefly so its final state (inserted / error) is
-        // readable, then fade.
+        // Leave the pill up briefly so its final state is readable, then
+        // fade — UNLESS it is showing the error state, which stays up until
+        // the user retries or starts a new recording (the design's error
+        // surface must be actionable, not a 1.4s flash).
         std::thread::sleep(Duration::from_millis(1400));
-        // A new recording may have started in the meantime — don't yank its HUD.
-        if !app.state::<AppState>().is_recording() {
+        let state = app.state::<AppState>();
+        if !state.is_recording() && !state.hud_fault.load(std::sync::atomic::Ordering::SeqCst) {
             hud_hide(&app);
         }
     });
@@ -283,12 +380,14 @@ fn with_engine<T>(
 /// recovered/reconciled sessions (transcribe + store only, no surprise
 /// insertions). `faulted` sessions never auto-insert either — a recording
 /// that ended because the mic died must not paste a half-sentence unasked.
+#[allow(clippy::too_many_arguments)]
 pub fn process_session(
     app: &AppHandle,
     recording_id: &str,
     duration_secs: f64,
     target: Option<FrontmostApp>,
     faulted: bool,
+    force_review: bool,
     deliver: bool,
 ) {
     let state = app.state::<AppState>();
@@ -388,25 +487,36 @@ pub fn process_session(
     if !deliver || result.text.is_empty() {
         return;
     }
-    // Anything that deserves human eyes opens the review window instead of
-    // inserting: long memos (DECISIONS #8), suspect transcripts (#11), audio
-    // gaps, and fault-ended recordings.
-    if chunk_gaps > 0 || faulted || flagged || duration_secs > insert_threshold(&state) {
-        open_review(app, recording_id, target);
-        return;
-    }
     // The user may have switched apps during transcription; pasting into a
     // different app than they dictated in would be worse than a clipboard.
     let now_front = frontmost_app();
-    if let (Some(t), Some(f)) = (&target, &now_front) {
-        if t.bundle_id != f.bundle_id {
+    let app_switched = matches!(
+        (&target, &now_front),
+        (Some(t), Some(f)) if t.bundle_id != f.bundle_id
+    );
+    match decide_route(
+        chunk_gaps,
+        faulted,
+        flagged,
+        force_review,
+        duration_secs,
+        insert_threshold(&state),
+        app_switched,
+    ) {
+        Route::Review => {
+            open_review(app, recording_id, target);
+            return;
+        }
+        Route::Clipboard => {
+            let switched_to = now_front.map(|f| f.name).unwrap_or_default();
             clipboard_only(
                 app,
                 &result.text,
-                &format!("you switched to {} — text on your clipboard", f.name),
+                &format!("you switched to {switched_to} — text on your clipboard"),
             );
             return;
         }
+        Route::Insert => {}
     }
     {
         match insert_text(&result.text, InsertMethod::PasteRestore)
@@ -470,7 +580,11 @@ fn mark_failed(app: &AppHandle, recording_id: &str, reason: &str) {
         format!("Audio saved; transcription pending — {reason}"),
     );
     // HUD error state ("Audio saved — transcription will retry · Retry now"):
-    // needs clicks, so lift the click-through while it shows.
+    // needs clicks, so lift the click-through while it shows, and pin the
+    // HUD open (hud_fault) until the user retries or records again.
+    state
+        .hud_fault
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = app.emit(
         "ov://fault",
         serde_json::json!({ "recording_id": recording_id }),
@@ -539,7 +653,7 @@ pub fn recover_on_launch(app: AppHandle) {
             if !state.recordings_dir.join(&rec.id).join("session.json").exists() {
                 continue;
             }
-            process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, false);
+            process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, false, false);
         }
 
         // Retention (DECISIONS #16): audio past its window is deleted from
@@ -566,6 +680,22 @@ pub fn recover_on_launch(app: AppHandle) {
             };
             let mut deleted = 0usize;
             for (id, _) in expired {
+                // Re-check right before deleting: a re-transcription started
+                // since the snapshot moves the row off 'done' and must keep
+                // its audio.
+                let still_expired = {
+                    let store = state.store.lock().unwrap();
+                    store
+                        .get_recording(&state.account_id, &id)
+                        .map(|r| {
+                            r.status == ov_store::RecordingStatus::Done
+                                && r.audio_deleted_at_ms.is_none()
+                        })
+                        .unwrap_or(false)
+                };
+                if !still_expired {
+                    continue;
+                }
                 let dir = state.recordings_dir.join(&id);
                 if dir.exists() && std::fs::remove_dir_all(&dir).is_err() {
                     continue; // try again next launch

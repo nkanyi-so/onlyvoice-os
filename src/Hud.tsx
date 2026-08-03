@@ -8,7 +8,7 @@ import "./Hud.css";
 
 const BAR_COUNT = 24;
 
-type Phase = "recording" | "transcribing" | "inserted" | "error" | "idle";
+type Phase = "recording" | "transcribing" | "inserted" | "done" | "error" | "idle";
 
 export default function Hud() {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -16,37 +16,49 @@ export default function Hud() {
   const [bars, setBars] = useState<number[]>(Array(BAR_COUNT).fill(0.05));
   const [flag, setFlag] = useState<string | null>(null);
   const [faultId, setFaultId] = useState<string | null>(null);
+  const [insertedInto, setInsertedInto] = useState<string | null>(null);
   const startRef = useRef<number>(0);
   const flagTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
+    let cancelled = false;
     const un: Array<() => void> = [];
+    const push = (u: () => void) => (cancelled ? u() : un.push(u));
     (async () => {
-      un.push(
+      push(
         await listen<string>("ov://state", (e) => {
           if (e.payload === "recording") {
             startRef.current = Date.now();
             setFaultId(null);
+            setInsertedInto(null);
             setPhase("recording");
           } else if (e.payload === "transcribing") {
             setPhase("transcribing");
           } else if (e.payload === "idle") {
-            setPhase((p) => (p === "error" ? p : "inserted"));
+            // "inserted" only if an actual insert happened; otherwise the
+            // text went to review/clipboard — say "Saved", never lie.
+            setPhase((p) => (p === "error" || p === "inserted" ? p : "done"));
           }
         }),
       );
-      un.push(
+      push(
         await listen<number>("ov://level", (e) => {
           setBars((b) => [...b.slice(1), Math.min(1, e.payload * 6)]);
         }),
       );
-      un.push(
+      push(
+        await listen<{ app: string | null }>("ov://inserted", (e) => {
+          setInsertedInto(e.payload.app);
+          setPhase("inserted");
+        }),
+      );
+      push(
         await listen<{ recording_id: string }>("ov://fault", (e) => {
           setFaultId(e.payload.recording_id);
           setPhase("error");
         }),
       );
-      un.push(
+      push(
         await listen<string>("ov://notice", (e) => {
           // Inline flags: input change, disk low. Fade after 4s, never block.
           setFlag(e.payload);
@@ -55,7 +67,10 @@ export default function Hud() {
         }),
       );
     })();
-    return () => un.forEach((u) => u());
+    return () => {
+      cancelled = true;
+      un.forEach((u) => u());
+    };
   }, []);
 
   useEffect(() => {
@@ -74,9 +89,12 @@ export default function Hud() {
 
   const retry = async () => {
     if (faultId) {
-      await invoke("ui_retry", { id: faultId }).catch(() => {});
-      await invoke("ui_hud_interactive", { interactive: false }).catch(() => {});
+      // Phase first: a lightning-fast re-fault's error event must not be
+      // overwritten by this optimistic state after the await resolves.
       setPhase("transcribing");
+      // Server owns the click-through + fault-pin lifecycle to avoid
+      // ordering races with a re-fault.
+      await invoke("ui_retry", { id: faultId }).catch(() => {});
     }
   };
 
@@ -112,7 +130,9 @@ export default function Hud() {
                 </>
               )}
               {phase === "transcribing" && "Transcribing"}
-              {phase === "inserted" && "Inserted"}
+              {phase === "inserted" &&
+                (insertedInto ? `Inserted into ${insertedInto}` : "Inserted")}
+              {phase === "done" && "Saved"}
             </span>
           </>
         )}

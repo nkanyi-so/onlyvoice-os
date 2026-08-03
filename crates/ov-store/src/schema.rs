@@ -5,7 +5,7 @@ use rusqlite::Connection;
 
 use crate::Result;
 
-pub const CURRENT_VERSION: i64 = 1;
+pub const CURRENT_VERSION: i64 = 2;
 
 const V1: &str = r#"
 CREATE TABLE accounts (
@@ -108,7 +108,11 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
     if version < 1 {
         tx.execute_batch(V1)?;
     }
-    // Future migrations: `if version < 2 { tx.execute_batch(V2)?; }` …
+    if version < 2 {
+        // Review-window edits persist on the transcript itself (VERIFY §4);
+        // also future eval ground truth alongside polish edits.
+        tx.execute_batch("ALTER TABLE transcripts ADD COLUMN edited_text TEXT;")?;
+    }
     tx.pragma_update(None, "user_version", CURRENT_VERSION)?;
     tx.commit()?;
     Ok(())
