@@ -7,6 +7,7 @@ use std::path::Path;
 
 use transcribe_rs::onnx::parakeet::ParakeetModel;
 use transcribe_rs::onnx::Quantization;
+use transcribe_rs::transcriber::{EnergyAdaptiveChunked, EnergyAdaptiveConfig, Transcriber};
 use transcribe_rs::whisper_cpp::{WhisperEngine, WhisperInferenceParams};
 use transcribe_rs::{SpeechModel, TranscribeOptions};
 
@@ -97,14 +98,68 @@ impl AsrEngine {
         self.id
     }
 
+    /// The Parakeet ONNX export's relative-position table caps a single pass
+    /// at ≈400s of audio (5000 frames × 80ms); beyond it, inference fails
+    /// with a broadcast error. Long audio is chunked at natural pauses well
+    /// under that ceiling. Whisper needs none of this — whisper.cpp windows
+    /// internally for arbitrary lengths.
+    const PARAKEET_MAX_SINGLE_PASS_SECS: f32 = 300.0;
+    const CHUNK_TARGET_SECS: f32 = 240.0;
+    const CHUNK_SEARCH_SECS: f32 = 15.0;
+
     /// Transcribe 16 kHz mono PCM16. `dictionary` biases Whisper via the
     /// initial prompt; ignored by Parakeet.
     pub fn transcribe(&mut self, pcm: &[i16], dictionary: &[String]) -> Result<AsrResult> {
+        self.transcribe_with_max_pass(pcm, dictionary, Self::PARAKEET_MAX_SINGLE_PASS_SECS)
+    }
+
+    /// Test seam: same as [`transcribe`] with an injectable single-pass cap
+    /// so chunking is exercisable on short fixtures.
+    #[doc(hidden)]
+    pub fn transcribe_with_max_pass(
+        &mut self,
+        pcm: &[i16],
+        dictionary: &[String],
+        max_single_pass_secs: f32,
+    ) -> Result<AsrResult> {
         let samples: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32768.0).collect();
         let audio_secs = samples.len() as f32 / 16_000.0;
         let started = std::time::Instant::now();
 
-        let result = match &mut self.inner {
+        let needs_chunking =
+            matches!(self.inner, Inner::Parakeet(_)) && audio_secs > max_single_pass_secs;
+
+        let result = if needs_chunking {
+            let Inner::Parakeet(model) = &mut self.inner else {
+                unreachable!("needs_chunking implies Parakeet");
+            };
+            let target = Self::CHUNK_TARGET_SECS.min(max_single_pass_secs * 0.8);
+            let search = Self::CHUNK_SEARCH_SECS.min(target * 0.1);
+            let mut chunker = EnergyAdaptiveChunked::new(
+                EnergyAdaptiveConfig {
+                    target_chunk_secs: target,
+                    search_window_secs: search,
+                    // 0.0 disables per-chunk lead-in padding entirely (the
+                    // library overrides Parakeet's 250ms default for chunked
+                    // paths); validated empirically — chunked output is
+                    // word-identical to single-pass on the regression test.
+                    padding_secs: 0.0,
+                    // 0.0: NEVER skip the trailing remainder — the last second
+                    // of a memo is often the ask. Sub-100ms remainders go to
+                    // the model unpadded; probed safe on the real engine.
+                    min_chunk_secs: 0.0,
+                    ..Default::default()
+                },
+                TranscribeOptions {
+                    language: Some("en".to_string()),
+                    ..Default::default()
+                },
+            );
+            chunker
+                .transcribe(model as &mut dyn SpeechModel, &samples)
+                .map_err(|e| AsrError::Engine(e.to_string()))?
+        } else {
+            match &mut self.inner {
             Inner::Whisper(engine) => {
                 let params = WhisperInferenceParams {
                     language: Some("en".to_string()),
@@ -129,6 +184,7 @@ impl AsrEngine {
                 model
                     .transcribe(&samples, &options)
                     .map_err(|e| AsrError::Engine(e.to_string()))?
+            }
             }
         };
 

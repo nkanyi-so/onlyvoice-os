@@ -7,8 +7,10 @@ use serde::Deserialize;
 use crate::{PolishError, Result};
 
 const DEFAULT_BASE: &str = "http://127.0.0.1:11434";
-/// Generation ceiling; polish must feel local-fast or degrade to raw.
-const TIMEOUT_SECS: u64 = 60;
+/// Background-generation ceiling. Long memos (~10 min ≈ 1,500 words) take
+/// 1-2 minutes at 4B speeds; the DELIVERY path caps itself far lower via
+/// generate_with_deadline, so this only bounds background work.
+const TIMEOUT_SECS: u64 = 240;
 
 pub struct OllamaClient {
     base: String,
@@ -82,7 +84,10 @@ impl OllamaClient {
             "stream": false,
             "think": false,
             "keep_alive": self.keep_alive,
-            "options": { "num_predict": 1 },
+            // MUST match generate_impl's num_ctx: Ollama sizes the KV cache
+            // at load, and a mismatched request forces a full model reload —
+            // which would land on the first real polish and blow its deadline.
+            "options": { "num_predict": 1, "num_ctx": 8192 },
             "messages": [{ "role": "user", "content": "hi" }],
         });
         agent
@@ -122,7 +127,12 @@ impl OllamaClient {
             // Keep the model resident between dictations — the ~2.5GB load
             // is paid once, not per polish. User-configurable in Settings.
             "keep_alive": self.keep_alive,
-            "options": { "temperature": 0.2 },
+            // num_ctx: Ollama's 4096 default silently TRUNCATES long
+            // transcripts (a 10-min memo is ~2k prompt + ~2k output tokens).
+            // 8192 costs ~+600MB KV cache while resident (~3.7GB total with
+            // weights) — the accepted trade for ~18min of memo headroom;
+            // past that the deterministic gate catches the degradation.
+            "options": { "temperature": 0.2, "num_ctx": 8192 },
             "messages": [
                 { "role": "system", "content": system },
                 { "role": "user", "content": user },

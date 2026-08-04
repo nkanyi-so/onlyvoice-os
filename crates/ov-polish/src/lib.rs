@@ -83,8 +83,23 @@ pub fn polish_with_deadline(
 
 /// Run a one-shot action (summary, key points, …) over transcript text.
 pub fn run_action(client: &OllamaClient, action: Action, text: &str) -> Result<String> {
+    run_action_with_deadline(client, action, text, None)
+}
+
+/// Action with a caller-chosen deadline — interactive UI paths use a shorter
+/// one than the background default so a wedged backend can't pin a spinner
+/// for minutes.
+pub fn run_action_with_deadline(
+    client: &OllamaClient,
+    action: Action,
+    text: &str,
+    timeout_secs: Option<u64>,
+) -> Result<String> {
     let user = format!("{}\n\nTranscript:\n{}", action.instruction(), text);
-    let out = client.generate(prompts::SYSTEM_PROMPT, &user)?;
+    let out = match timeout_secs {
+        Some(t) => client.generate_with_deadline(prompts::SYSTEM_PROMPT, &user, t)?,
+        None => client.generate(prompts::SYSTEM_PROMPT, &user)?,
+    };
     if out.trim().is_empty() {
         return Err(PolishError::Empty);
     }
