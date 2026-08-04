@@ -110,6 +110,40 @@ fn engines_transcribe_synthesized_speech_accurately() {
 
 #[test]
 #[ignore = "requires downloaded models (OV_ASR_MODELS_DIR)"]
+fn chunked_transcription_matches_single_pass() {
+    // Regression for the 590s incident: audio past Parakeet's single-pass
+    // cap must transcribe completely via energy-adaptive chunking. A tiny
+    // injected cap (4s) on the ~6s fixture forces split + remainder + merge.
+    let Some(models) = models_dir() else {
+        panic!("set OV_ASR_MODELS_DIR to run this test");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let wav = synth_speech(tmp.path());
+    let pcm = read_wav(&wav);
+
+    let mut engine = AsrEngine::load(EngineId::ParakeetV3Int8, &models).unwrap();
+    let single = engine.transcribe(&pcm, &[]).unwrap();
+    let chunked = engine.transcribe_with_max_pass(&pcm, &[], 4.0).unwrap();
+    let (w, _, _) = wer(&single.text, &chunked.text);
+    println!(
+        "single: {}\nchunked: {}\nWER between: {:.1}%",
+        single.text,
+        chunked.text,
+        w * 100.0
+    );
+    assert!(
+        w < 0.20,
+        "chunked transcription diverged from single-pass ({:.0}% WER): {}",
+        w * 100.0,
+        chunked.text
+    );
+    // Nothing at the tail may be dropped (min_chunk_secs = 0).
+    let (w_ref, _, _) = wer(SPOKEN, &chunked.text);
+    assert!(w_ref < 0.35, "chunked WER vs reference too high: {}", chunked.text);
+}
+
+#[test]
+#[ignore = "requires downloaded models (OV_ASR_MODELS_DIR)"]
 fn silence_produces_no_hallucinated_prose() {
     let Some(models) = models_dir() else {
         panic!("set OV_ASR_MODELS_DIR to run this test");

@@ -190,7 +190,10 @@ pub fn ui_run_action(app: AppHandle, id: String, action: String) -> Result<Strin
     if !state.polish.available() {
         return Err("Ollama isn't running — start it to use actions".into());
     }
-    let out = ov_polish::run_action(&state.polish, act, &text).map_err(|e| e.to_string())?;
+    // Interactive path: 90s deadline so a wedged backend can't pin the
+    // button spinner for the full background ceiling.
+    let out = ov_polish::run_action_with_deadline(&state.polish, act, &text, Some(90))
+        .map_err(|e| e.to_string())?;
     {
         let store = state.store.lock().unwrap();
         let _ = store.insert_action_output(

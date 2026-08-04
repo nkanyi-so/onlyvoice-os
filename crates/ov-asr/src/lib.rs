@@ -20,6 +20,34 @@ pub use gate::{analyze_audio, gate, AudioStats, GateFlag};
 pub use models::{download, is_installed, ModelFile, ModelSpec, MODELS};
 pub use wer::wer;
 
+/// Read a 16 kHz mono PCM16 WAV (walks RIFF chunks to find `data`).
+pub fn wav_read(path: &std::path::Path) -> Result<(u32, Vec<i16>)> {
+    let bytes = std::fs::read(path)?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(AsrError::Engine(format!("{}: not a WAV file", path.display())));
+    }
+    let rate = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+    let mut off = 12usize;
+    while off + 8 <= bytes.len() {
+        let id = &bytes[off..off + 4];
+        let size = u32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]])
+            as usize;
+        if id == b"data" {
+            let start = off + 8;
+            let end = (start + size).min(bytes.len());
+            return Ok((
+                rate,
+                bytes[start..end]
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                    .collect(),
+            ));
+        }
+        off += 8 + size + (size % 2);
+    }
+    Err(AsrError::Engine(format!("{}: no data chunk", path.display())))
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum AsrError {
     #[error("io error: {0}")]

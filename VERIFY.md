@@ -18,6 +18,7 @@
 - WER computed per engine (Parakeet v3, Whisper large-v3-turbo) on this set; the shipped default engine is the benchmark winner; result recorded in the repo.
 - **Silence/noise-only fixture produces empty or flagged output — never hallucinated prose** (regression-tested; this was the old app's known gap).
 - Custom-dictionary entries appear correctly spelled in transcripts of fixtures that speak them.
+- Long-recording regression: audio exceeding the Parakeet single-pass cap (~400s) transcribes completely via energy-adaptive chunking — no error, no dropped tail. *(automated: `chunked_transcription_matches_single_pass` forces chunking on a short fixture via the max-pass seam; the 590s incident recording is the real-world reference case)*
 
 ## 3. Polish quality (ported eval harness — automated, threshold-gated)
 
