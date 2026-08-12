@@ -96,9 +96,31 @@ impl OllamaClient {
             .is_ok()
     }
 
-    /// One-shot chat generation with the default 60s ceiling.
+    /// One-shot chat generation with the default ceiling.
     pub fn generate(&self, system: &str, user: &str) -> Result<String> {
-        self.generate_impl(system, user, &self.agent)
+        self.generate_impl(system, None, user, &self.agent)
+    }
+
+    /// Generation preceded by a worked example (user/assistant pair). The
+    /// demonstration is the strongest injection defense available on a small
+    /// instruct model — it shows the exact confusion resolved correctly.
+    pub fn generate_fewshot(
+        &self,
+        system: &str,
+        fewshot: (&str, &str),
+        user: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<String> {
+        match timeout_secs {
+            Some(t) => {
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .timeout_global(Some(std::time::Duration::from_secs(t)))
+                    .build()
+                    .into();
+                self.generate_impl(system, Some(fewshot), user, &agent)
+            }
+            None => self.generate_impl(system, Some(fewshot), user, &self.agent),
+        }
     }
 
     /// Generation with a caller-chosen deadline — the DELIVERY path uses a
@@ -114,12 +136,30 @@ impl OllamaClient {
             .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
             .build()
             .into();
-        self.generate_impl(system, user, &agent)
+        self.generate_impl(system, None, user, &agent)
     }
 
     /// `think: false` disables Qwen3's reasoning mode (latency); a leftover
     /// <think> block is stripped defensively.
-    fn generate_impl(&self, system: &str, user: &str, agent: &ureq::Agent) -> Result<String> {
+    fn generate_impl(
+        &self,
+        system: &str,
+        fewshot: Option<(&str, &str)>,
+        user: &str,
+        agent: &ureq::Agent,
+    ) -> Result<String> {
+        // Bound the response to roughly twice the input. A polish is about
+        // the same length as its input; an execution that runs away gets
+        // truncated here, which then trips the gate's truncation scorer
+        // instead of being pasted into the user's document.
+        let approx_input_tokens = user.chars().count() / 4;
+        let num_predict = (approx_input_tokens * 2).clamp(256, 4096) as i64;
+        let mut messages = vec![serde_json::json!({ "role": "system", "content": system })];
+        if let Some((fs_user, fs_assistant)) = fewshot {
+            messages.push(serde_json::json!({ "role": "user", "content": fs_user }));
+            messages.push(serde_json::json!({ "role": "assistant", "content": fs_assistant }));
+        }
+        messages.push(serde_json::json!({ "role": "user", "content": user }));
         let body = serde_json::json!({
             "model": self.model,
             "stream": false,
@@ -132,11 +172,14 @@ impl OllamaClient {
             // 8192 costs ~+600MB KV cache while resident (~3.7GB total with
             // weights) — the accepted trade for ~18min of memo headroom;
             // past that the deterministic gate catches the degradation.
-            "options": { "temperature": 0.2, "num_ctx": 8192 },
-            "messages": [
-                { "role": "system", "content": system },
-                { "role": "user", "content": user },
-            ],
+            "options": {
+                "temperature": 0.2,
+                "num_ctx": 8192,
+                "num_predict": num_predict,
+                // Nothing legitimate follows a fence marker in the output.
+                "stop": [crate::prompts::FENCE_OPEN, crate::prompts::FENCE_CLOSE],
+            },
+            "messages": messages,
         });
         let mut resp = agent
             .post(format!("{}/api/chat", self.base))

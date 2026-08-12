@@ -13,11 +13,13 @@
 pub mod engine;
 pub mod gate;
 pub mod models;
+pub mod vocab;
 pub mod wer;
 
 pub use engine::{AsrEngine, AsrResult, AsrSegment, EngineId};
 pub use gate::{analyze_audio, gate, AudioStats, GateFlag};
 pub use models::{download, is_installed, ModelFile, ModelSpec, MODELS};
+pub use vocab::{apply_corrections, is_auto_applicable, mine_corrections, MinedRule};
 pub use wer::wer;
 
 /// Read a 16 kHz mono PCM16 WAV (walks RIFF chunks to find `data`).

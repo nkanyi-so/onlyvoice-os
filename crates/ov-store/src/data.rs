@@ -338,6 +338,66 @@ impl Store {
         Ok(t)
     }
 
+    /// Current text of a transcript (original, plus any saved edit).
+    pub fn transcript_texts(
+        &self,
+        account_id: &str,
+        transcript_id: &str,
+    ) -> Result<(String, Option<String>)> {
+        self.conn()
+            .query_row(
+                "SELECT t.text, t.edited_text FROM transcripts t
+                 JOIN recordings rec ON rec.id = t.recording_id
+                 WHERE t.id = ?2 AND rec.account_id = ?1",
+                params![account_id, transcript_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("transcript {transcript_id}")))
+    }
+
+    /// Current text of a polish (original, plus any saved edit).
+    pub fn polish_texts(
+        &self,
+        account_id: &str,
+        polish_id: &str,
+    ) -> Result<(String, Option<String>)> {
+        self.conn()
+            .query_row(
+                "SELECT p.text, p.edited_text FROM polishes p
+                 JOIN transcripts t ON t.id = p.transcript_id
+                 JOIN recordings rec ON rec.id = t.recording_id
+                 WHERE p.id = ?2 AND rec.account_id = ?1",
+                params![account_id, polish_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("polish {polish_id}")))
+    }
+
+    /// Every stored edit pair, for one-time backfill mining.
+    pub fn all_edit_pairs(&self, account_id: &str) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT t.text, t.edited_text FROM transcripts t
+             JOIN recordings rec ON rec.id = t.recording_id
+             WHERE rec.account_id = ?1 AND t.edited_text IS NOT NULL AND t.edited_text <> ''",
+            "SELECT p.text, p.edited_text FROM polishes p
+             JOIN transcripts t ON t.id = p.transcript_id
+             JOIN recordings rec ON rec.id = t.recording_id
+             WHERE rec.account_id = ?1 AND p.edited_text IS NOT NULL AND p.edited_text <> ''",
+        ] {
+            let mut stmt = self.conn().prepare(sql)?;
+            let rows = stmt.query_map(params![account_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Persist the user's review-window edit (VERIFY §4: edits survive
     /// relaunch). Ownership enforced via the recordings join.
     pub fn save_transcript_edit(
@@ -586,7 +646,7 @@ impl Store {
     }
 }
 
-fn scoped_hit(n: usize, id: &str) -> Result<()> {
+pub(crate) fn scoped_hit(n: usize, id: &str) -> Result<()> {
     if n == 0 {
         return Err(StoreError::NotFound(format!(
             "{id}: no row owned by this account"

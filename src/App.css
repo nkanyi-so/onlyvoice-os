@@ -503,3 +503,22 @@ h2 {
   line-height: 1.55;
   white-space: pre-wrap;
 }
+
+/* Learned vocabulary table */
+.corrections td { vertical-align: middle; }
+.corrections .right { text-align: right; white-space: nowrap; }
+.mini {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 2px 10px;
+  font-size: 11px;
+  cursor: pointer;
+  margin-left: 4px;
+}
+.mini:disabled { opacity: 0.4; cursor: default; }
+.corrections .badge { margin-left: 6px; }
+
+.rawpane.held summary { color: var(--amber); }
+.rawpane.held p { opacity: 0.75; }

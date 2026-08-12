@@ -5,7 +5,7 @@ use rusqlite::Connection;
 
 use crate::Result;
 
-pub const CURRENT_VERSION: i64 = 3;
+pub const CURRENT_VERSION: i64 = 4;
 
 const V1: &str = r#"
 CREATE TABLE accounts (
@@ -118,6 +118,29 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         // UI can badge held-back text (a gate-failed polish must never look
         // like the blessed primary).
         tx.execute_batch("ALTER TABLE polishes ADD COLUMN gate_issues TEXT;")?;
+    }
+    if version < 4 {
+        // Learned corrections: mis-heard phrase → what the speaker meant,
+        // mined from the user's own review-window edits. `status` decides
+        // whether a rule may auto-apply; single ambiguous tokens never do
+        // (a bare "Cody"→"Codie" rule would corrupt every legitimate "Cody").
+        tx.execute_batch(
+            r#"
+CREATE TABLE corrections (
+  id            TEXT PRIMARY KEY,
+  account_id    TEXT NOT NULL REFERENCES accounts(id),
+  heard         TEXT NOT NULL,   -- normalized, lowercase, as mis-transcribed
+  meant         TEXT NOT NULL,   -- canonical replacement, user's casing
+  hits          INTEGER NOT NULL DEFAULT 1,
+  status        TEXT NOT NULL DEFAULT 'suggested'
+                  CHECK (status IN ('suggested','approved','rejected')),
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  UNIQUE(account_id, heard, meant)
+);
+CREATE INDEX idx_corrections_account ON corrections(account_id, status, hits DESC);
+"#,
+        )?;
     }
     tx.pragma_update(None, "user_version", CURRENT_VERSION)?;
     tx.commit()?;

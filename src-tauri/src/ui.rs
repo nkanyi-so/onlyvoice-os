@@ -161,9 +161,94 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
 pub fn ui_save_polish_edit(app: AppHandle, polish_id: String, text: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     let store = state.store.lock().unwrap();
+    let previous = store
+        .polish_texts(&state.account_id, &polish_id)
+        .map(|(orig, edited)| edited.unwrap_or(orig))
+        .unwrap_or_default();
     store
         .save_polish_edit(&state.account_id, &polish_id, &text)
+        .map_err(|e| e.to_string())?;
+    learn_from_edit(&state, &store, &previous, &text);
+    Ok(())
+}
+
+// ── corrections (learned vocabulary) ───────────────────────────────────────
+
+#[derive(Serialize)]
+pub struct CorrectionRow {
+    pub id: String,
+    pub heard: String,
+    pub meant: String,
+    pub hits: u32,
+    pub status: String,
+    /// False when the rule is too ambiguous to ever auto-apply (e.g. a bare
+    /// single short word) — the UI explains that it stays a dictionary hint.
+    pub auto_applicable: bool,
+}
+
+#[tauri::command]
+pub fn ui_corrections(app: AppHandle) -> Result<Vec<CorrectionRow>, String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock().unwrap();
+    Ok(store
+        .list_corrections(&state.account_id, None)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|c| c.status != ov_store::CorrectionStatus::Rejected)
+        .map(|c| CorrectionRow {
+            auto_applicable: ov_asr::is_auto_applicable(&c.heard, &c.meant),
+            id: c.id,
+            heard: c.heard,
+            meant: c.meant,
+            hits: c.hits,
+            status: c.status.as_str().to_string(),
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn ui_set_correction(app: AppHandle, id: String, status: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let parsed = ov_store::CorrectionStatus::parse(&status).map_err(|e| e.to_string())?;
+    let store = state.store.lock().unwrap();
+    // Approving a rule also makes its canonical form a dictionary hint.
+    if parsed == ov_store::CorrectionStatus::Approved {
+        if let Ok(list) = store.list_corrections(&state.account_id, None) {
+            if let Some(c) = list.iter().find(|c| c.id == id) {
+                let _ = store.add_dictionary_entry(&state.account_id, &c.meant);
+            }
+        }
+    }
+    store
+        .set_correction_status(&state.account_id, &id, parsed)
         .map_err(|e| e.to_string())
+}
+
+/// One-time backfill: mine every edit already in the history. Nothing is
+/// applied — everything lands as a suggestion for review. Returns
+/// (suggestions_found, of_which_auto_applyable).
+#[tauri::command]
+pub fn ui_learn_from_history(app: AppHandle) -> Result<(usize, usize), String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock().unwrap();
+    let pairs = store
+        .all_edit_pairs(&state.account_id)
+        .map_err(|e| e.to_string())?;
+    let (mut rules, mut terms) = (0usize, 0usize);
+    for (before, after) in pairs {
+        for rule in ov_asr::mine_corrections(&before, &after) {
+            if store
+                .upsert_correction(&state.account_id, &rule.heard, &rule.meant)
+                .is_ok()
+            {
+                rules += 1;
+                if ov_asr::is_auto_applicable(&rule.heard, &rule.meant) {
+                    terms += 1;
+                }
+            }
+        }
+    }
+    Ok((rules, terms))
 }
 
 /// Run a one-shot action (summary, key points, …) over a recording's best
@@ -217,9 +302,31 @@ pub fn ui_save_transcript_edit(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     let store = state.store.lock().unwrap();
+    let previous = store
+        .transcript_texts(&state.account_id, &transcript_id)
+        .map(|(orig, edited)| edited.unwrap_or(orig))
+        .unwrap_or_default();
     store
         .save_transcript_edit(&state.account_id, &transcript_id, &text)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    learn_from_edit(&state, &store, &previous, &text);
+    Ok(())
+}
+
+/// Mine an edit for vocabulary the app got wrong. Replacement rules land as
+/// suggestions (they need approval — a wrong rule corrupts future text);
+/// canonical terms go straight into the dictionary, which only ever biases
+/// recognition and can be removed in Settings.
+fn learn_from_edit(state: &AppState, store: &ov_store::Store, before: &str, after: &str) {
+    if before.is_empty() || before == after {
+        return;
+    }
+    for rule in ov_asr::mine_corrections(before, after) {
+        // Suggestion only. Nothing reaches the dictionary or the correction
+        // pass without an explicit approval in Settings — an unapproved
+        // write would let ordinary editorial rewrites bias recognition.
+        let _ = store.upsert_correction(&state.account_id, &rule.heard, &rule.meant);
+    }
 }
 
 /// Delete a recording: DB row (cascades) AND its audio directory.
