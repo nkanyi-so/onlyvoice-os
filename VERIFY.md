@@ -19,6 +19,8 @@
 - **Silence/noise-only fixture produces empty or flagged output — never hallucinated prose** (regression-tested; this was the old app's known gap).
 - Custom-dictionary entries appear correctly spelled in transcripts of fixtures that speak them.
 - Long-recording regression: audio exceeding the Parakeet single-pass cap (~400s) transcribes completely via energy-adaptive chunking — no error, no dropped tail. *(automated: `chunked_transcription_matches_single_pass` forces chunking on a short fixture via the max-pass seam; the 590s incident recording is the real-world reference case)*
+- **Learned corrections never rewrite a legitimate use of an ambiguous word**, asserted over an adversarial set rather than hand-picked pairs — bare names, ordinary anchors, discourse markers, sentence-initial capitals, cross-sentence anchors, and one-off grammar fixes are all refused. *(automated: `ov-asr/src/vocab.rs` — `ordinary_anchors_never_make_a_rule_applyable`, `discourse_markers_never_anchor`, `anchoring_never_crosses_a_sentence_break`, `a_grammar_fix_never_becomes_an_auto_rule`)*
+- **The correction pass is byte-identical to its input when no rule fires**, and preserves paragraph *and sentence* structure when one does — a replacement may never span a sentence break. *(automated: `text_is_byte_identical_when_no_rule_fires`, `paragraph_structure_survives_a_replacement`, `anchoring_never_crosses_a_sentence_break`)*
 
 ## 3. Polish quality (ported eval harness — automated, threshold-gated)
 

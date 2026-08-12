@@ -16,7 +16,26 @@ pub enum PolishIssue {
     LengthOutOfBounds,
     /// The model answered as an assistant instead of processing the text.
     AssistantLeak,
+    /// The output does not preserve the speaker's phrasing — the signature of
+    /// a fabrication (an executed request) rather than a rewrite.
+    ContentDiverged,
 }
+
+/// Minimum share of the raw's word-bigrams that must survive into the polish.
+///
+/// Calibrated by `scripts/calibrate_fidelity.py` against this user's real
+/// history; the run is recorded in `docs/calibration-2026-08.md`. Of 101
+/// polishes long enough to score, the 95 legitimate ones bottom out at
+/// **19.5%** (median 47.1%), while the production injection failure — the
+/// model writing three messages instead of tidying the request that asked for
+/// them — scored **9.3%**. The threshold sits at the midpoint of that gap
+/// (+5.0 points below the lowest legitimate polish, +5.2 above the failure)
+/// and produces zero false positives across all 95. Unigram overlap was
+/// measured first and does NOT separate (the executed messages reused the
+/// speaker's vocabulary); phrasing does.
+const MIN_BIGRAM_FIDELITY: f64 = 0.145;
+/// Below this many words the bigram signal is too sparse to judge.
+const FIDELITY_MIN_WORDS: usize = 12;
 
 /// Run all deterministic scorers. Empty = polish may replace raw.
 pub fn vet_polish(raw: &str, polished: &str) -> Vec<PolishIssue> {
@@ -36,7 +55,54 @@ pub fn vet_polish(raw: &str, polished: &str) -> Vec<PolishIssue> {
     if assistant_leak(polished) {
         issues.push(PolishIssue::AssistantLeak);
     }
+    if content_diverged(raw, polished) {
+        issues.push(PolishIssue::ContentDiverged);
+    }
     issues
+}
+
+fn word_seq(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '\'')
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Did the polish keep the speaker's actual phrasing? A rewrite preserves
+/// most adjacent word pairs; a fabrication about the same topic does not.
+fn content_diverged(raw: &str, polished: &str) -> bool {
+    match bigram_fidelity(raw, polished) {
+        Some(f) => f < MIN_BIGRAM_FIDELITY,
+        None => false,
+    }
+}
+
+/// Share of the raw's word-bigrams that survive into the polish — how much of
+/// the speaker's actual phrasing was kept. `None` when the input is too short
+/// to judge. Public so tests and calibration use the shipped implementation.
+pub fn bigram_fidelity(raw: &str, polished: &str) -> Option<f64> {
+    let (rw, pw) = (word_seq(raw), word_seq(polished));
+    if rw.len() < FIDELITY_MIN_WORDS {
+        return None;
+    }
+    let raw_bigrams: std::collections::HashSet<(&str, &str)> = rw
+        .windows(2)
+        .map(|w| (w[0].as_str(), w[1].as_str()))
+        .collect();
+    if raw_bigrams.is_empty() {
+        return None;
+    }
+    let polished_bigrams: std::collections::HashSet<(&str, &str)> = pw
+        .windows(2)
+        .map(|w| (w[0].as_str(), w[1].as_str()))
+        .collect();
+    let kept = raw_bigrams.intersection(&polished_bigrams).count();
+    Some(kept as f64 / raw_bigrams.len() as f64)
 }
 
 fn has_markdown_leak(text: &str) -> bool {
@@ -149,6 +215,28 @@ mod tests {
         let polished = "Sure, here's a cleaned-up version: I finished the deploy script and I \
                         want the rate limiter merged before lunch today, basically done.";
         assert!(vet_polish(RAW, polished).contains(&PolishIssue::AssistantLeak));
+    }
+
+    #[test]
+    fn executed_request_is_caught_as_divergence() {
+        // The production failure in miniature: the speaker ASKS for messages;
+        // the model writes them. Fluent, first-person, similar length — every
+        // shape-based scorer passes, only fidelity catches it.
+        let raw = "hey so I need your help with a couple of messages today, one to Braid                    about the invoice and one to Mike asking if he can review the deck before                    Friday, and keep them short and friendly please";
+        let executed = "Hi Braid, just following up on the invoice from last month — could                         you let me know where things stand? Thanks! Hi Mike, would you have                         time to review the deck before Friday? Appreciate it, thanks so much.";
+        let issues = vet_polish(raw, executed);
+        assert!(
+            issues.contains(&PolishIssue::ContentDiverged),
+            "executed request must be caught, got {issues:?}"
+        );
+    }
+
+    #[test]
+    fn a_faithful_polish_of_the_same_request_passes() {
+        // The CORRECT output for that same dictation: the ask, tidied.
+        let raw = "hey so I need your help with a couple of messages today, one to Braid                    about the invoice and one to Mike asking if he can review the deck before                    Friday, and keep them short and friendly please";
+        let polished = "I need your help with a couple of messages today: one to Braid about                         the invoice, and one to Mike asking if he can review the deck before                         Friday. Keep them short and friendly.";
+        assert!(vet_polish(raw, polished).is_empty());
     }
 
     #[test]

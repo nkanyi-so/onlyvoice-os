@@ -241,8 +241,11 @@ function Review({
   reload: () => void;
 }) {
   const r = detail.row;
-  const hasPolish = detail.polish !== null;
-  // The primary, editable text: polished when it exists, else raw.
+  // A polish the gate held back must NEVER be the default text — that is how
+  // an executed request ended up looking like the answer. Raw wins; the
+  // rejected polish is available below, clearly labelled.
+  const polishHeld = !!detail.polish_issues;
+  const hasPolish = detail.polish !== null && !polishHeld;
   const primary = hasPolish ? detail.polish ?? "" : detail.transcript ?? "";
   const [text, setText] = useState(primary);
   const [actionOut, setActionOut] = useState<{ kind: string; text: string } | null>(null);
@@ -381,16 +384,17 @@ function Review({
           couldn't be read). The audio file is intact.
         </div>
       )}
-      {detail.polish_issues && (
+      {polishHeld && (
         <div className="warnbar">
-          This polish was held back ({detail.polish_issues}) — the raw
-          transcript was used for delivery. Review before inserting.
+          The polish was held back ({detail.polish_issues}). You're seeing{" "}
+          <strong>your own words</strong> — the transcript, exactly as spoken.
+          The rejected polish is at the bottom if you want to look.
         </div>
       )}
       <div className="pane">
         <div className="pane-head">
           <span>
-            {hasPolish ? "Polished" : "Transcript"}
+            {hasPolish ? "Polished" : polishHeld ? "Transcript (polish rejected)" : "Transcript"}
             {polishing && <em className="chip-polishing">polishing…</em>}
           </span>
           <span className="dim2">
@@ -414,6 +418,15 @@ function Review({
             Raw transcript <span className="dim2">{r.engine ?? ""} · local</span>
           </summary>
           <p>{detail.transcript}</p>
+        </details>
+      )}
+      {polishHeld && detail.polish && (
+        <details className="rawpane held">
+          <summary>
+            Rejected polish{" "}
+            <span className="dim2">not used — {detail.polish_issues}</span>
+          </summary>
+          <p>{detail.polish}</p>
         </details>
       )}
       <div className="actions">
@@ -467,14 +480,25 @@ function Review({
 
 // ── Settings (surface 04) ──────────────────────────────────────────────────
 
+type CorrectionRow = {
+  id: string;
+  heard: string;
+  meant: string;
+  hits: number;
+  status: string;
+  auto_applicable: boolean;
+};
+
 function SettingsView({ flash }: { flash: (m: string) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [dict, setDict] = useState<string[]>([]);
   const [phrase, setPhrase] = useState("");
+  const [corrections, setCorrections] = useState<CorrectionRow[]>([]);
 
   const load = useCallback(async () => {
     setSettings(await invoke<Settings>("ui_get_settings").catch(() => null));
     setDict(await invoke<string[]>("ui_dictionary").catch(() => []));
+    setCorrections(await invoke<CorrectionRow[]>("ui_corrections").catch(() => []));
   }, []);
   useEffect(() => {
     load();
@@ -607,6 +631,105 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
             </button>
           ))}
         </div>
+      </section>
+
+      <section>
+        <h2>Learned vocabulary</h2>
+        <p className="dim">
+          Words the app got wrong and you corrected. "Apply" lets a correction
+          fix future transcripts automatically. Entries marked{" "}
+          <em className="badge">hint only</em> are too ambiguous to rewrite
+          safely — a rule like "Cody → Codie" would corrupt every legitimate
+          "Cody" — so those are only added to the dictionary, which improves
+          recognition without ever replacing a word.
+        </p>
+        <div className="dict-add">
+          <button
+            onClick={async () => {
+              const [rules, terms] = await invoke<[number, number]>(
+                "ui_learn_from_history",
+              ).catch(() => [0, 0] as [number, number]);
+              flash(`Learned ${rules} correction(s) and ${terms} term(s) from your edits`);
+              load();
+            }}
+          >
+            Import from my past edits
+          </button>
+        </div>
+        {corrections.length === 0 && (
+          <p className="dim2">
+            Nothing learned yet — corrections you make in the review window
+            show up here.
+          </p>
+        )}
+        {corrections.length > 0 && (
+          <table className="net corrections">
+            <thead>
+              <tr>
+                <th>Heard</th>
+                <th>Should be</th>
+                <th>Times</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {corrections.map((c) => (
+                <tr key={c.id}>
+                  <td className="dim">{c.heard}</td>
+                  <td>
+                    {c.meant}
+                    {!c.auto_applicable && (
+                      <em className="badge">
+                        hint only
+                      </em>
+                    )}
+                  </td>
+                  <td>{c.hits}×</td>
+                  <td className="right">
+                    {c.status === "approved" ? (
+                      <>
+                        <span className="dim2">
+                          {c.auto_applicable ? "applied" : "in dictionary"}
+                        </span>
+                        <button
+                          className="mini"
+                          title="Stop using this correction"
+                          onClick={async () => {
+                            await invoke("ui_set_correction", { id: c.id, status: "rejected" });
+                            load();
+                          }}
+                        >
+                          Undo
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          className="mini"
+                          onClick={async () => {
+                            await invoke("ui_set_correction", { id: c.id, status: "approved" });
+                            load();
+                          }}
+                        >
+                          {c.auto_applicable ? "Apply" : "Add to dictionary"}
+                        </button>
+                        <button
+                          className="mini"
+                          onClick={async () => {
+                            await invoke("ui_set_correction", { id: c.id, status: "rejected" });
+                            load();
+                          }}
+                        >
+                          Ignore
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </section>
 
       <section>

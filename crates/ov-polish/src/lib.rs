@@ -14,7 +14,7 @@ pub mod gate;
 pub mod prompts;
 
 pub use client::OllamaClient;
-pub use gate::{vet_polish, PolishIssue};
+pub use gate::{bigram_fidelity, vet_polish, PolishIssue};
 pub use prompts::{Action, POLISH_PROMPT_VERSION};
 
 #[derive(thiserror::Error, Debug)]
@@ -63,11 +63,13 @@ pub fn polish_with_deadline(
             dictionary.join(", ")
         ));
     }
-    let user = format!("{instruction}\n\nTranscript:\n{raw}");
-    let text = match timeout_secs {
-        Some(t) => client.generate_with_deadline(prompts::SYSTEM_PROMPT, &user, t)?,
-        None => client.generate(prompts::SYSTEM_PROMPT, &user)?,
-    };
+    let user = prompts::build_polish_message(&instruction, raw);
+    let text = client.generate_fewshot(
+        prompts::SYSTEM_PROMPT,
+        (prompts::FEWSHOT_USER, prompts::FEWSHOT_ASSISTANT),
+        &user,
+        timeout_secs,
+    )?;
     if text.trim().is_empty() {
         return Err(PolishError::Empty);
     }
@@ -95,7 +97,7 @@ pub fn run_action_with_deadline(
     text: &str,
     timeout_secs: Option<u64>,
 ) -> Result<String> {
-    let user = format!("{}\n\nTranscript:\n{}", action.instruction(), text);
+    let user = prompts::build_action_message(action.instruction(), text);
     let out = match timeout_secs {
         Some(t) => client.generate_with_deadline(prompts::SYSTEM_PROMPT, &user, t)?,
         None => client.generate(prompts::SYSTEM_PROMPT, &user)?,

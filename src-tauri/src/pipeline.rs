@@ -442,7 +442,7 @@ pub fn process_session(
         let store = state.store.lock().unwrap();
         store.dictionary(&state.account_id).unwrap_or_default()
     };
-    let result = match with_engine(&state, |engine| engine.transcribe(&pcm, &dictionary)) {
+    let mut result = match with_engine(&state, |engine| engine.transcribe(&pcm, &dictionary)) {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             mark_failed(app, recording_id, &format!("transcription: {e}"));
@@ -452,6 +452,29 @@ pub fn process_session(
             mark_failed(app, recording_id, &format!("engine: {e}"));
             return;
         }
+    };
+
+    // Vocabulary corrections learned from the user's own edits, applied
+    // before anything downstream sees the text (delivery, polish, storage).
+    // Only auto-applicable rules fire — see ov_asr::vocab for the safety rule.
+    let corrections: Vec<ov_asr::MinedRule> = {
+        let store = state.store.lock().unwrap();
+        store
+            .list_corrections(&state.account_id, Some(ov_store::CorrectionStatus::Approved))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| ov_asr::MinedRule {
+                heard: c.heard,
+                meant: c.meant,
+            })
+            .collect()
+    };
+    let corrections_applied = if corrections.is_empty() {
+        0
+    } else {
+        let (fixed, n) = ov_asr::apply_corrections(&result.text, &corrections);
+        result.text = fixed;
+        n
     };
 
     // Store transcript + title. Chunk gaps mark the recording Failed even
@@ -500,6 +523,7 @@ pub fn process_session(
             "engine": result.engine,
             "wall_ms": result.wall_ms,
             "audio_secs": result.audio_secs,
+            "corrections_applied": corrections_applied,
         }),
     );
     let _ = app.emit("ov://history-changed", ());
@@ -691,6 +715,7 @@ fn friendly_issues(issues: &[ov_polish::PolishIssue]) -> String {
             I::FirstPersonLost => "lost your voice",
             I::LengthOutOfBounds => "length looked wrong",
             I::AssistantLeak => "answered instead of polishing",
+            I::ContentDiverged => "didn't match what you said",
         })
         .collect::<Vec<_>>()
         .join(", ")

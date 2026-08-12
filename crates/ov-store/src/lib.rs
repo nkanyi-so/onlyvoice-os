@@ -12,6 +12,7 @@
 //! audio deletion is a separate, explicit act (retention).
 
 pub mod accounts;
+pub mod corrections;
 pub mod data;
 pub mod keystore;
 pub mod schema;
@@ -21,6 +22,7 @@ use std::path::Path;
 use rusqlite::Connection;
 
 pub use accounts::{Account, PasswordCheck};
+pub use corrections::{Correction, CorrectionStatus};
 pub use data::{ActionOutput, Polish, Recording, RecordingStatus, Transcript};
 pub use keystore::{KeyStore, MemoryKeyStore};
 
