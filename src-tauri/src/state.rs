@@ -55,10 +55,14 @@ impl AppState {
         let engine: Arc<(Mutex<EngineSlot>, Condvar)> =
             Arc::new((Mutex::new(EngineSlot::Loading), Condvar::new()));
         let engine_pair = engine.clone();
+        // Default set by measurement, not assumption: Whisper turbo beat
+        // Parakeet on the user's own 31-minute corpus for both accuracy on
+        // product terms and speed, and it is the only engine that can use the
+        // custom dictionary at all. See docs/engine-benchmark-2026-08.md.
         let engine_pref = store
             .get_setting(&account.id, "asr_engine")?
             .and_then(|s| EngineId::parse(&s))
-            .unwrap_or(EngineId::ParakeetV3Int8);
+            .unwrap_or(EngineId::WhisperLargeV3TurboQ5);
         std::thread::spawn(move || {
             let loaded = AsrEngine::load(engine_pref, &models_dir);
             let (lock, cvar) = &*engine_pair;

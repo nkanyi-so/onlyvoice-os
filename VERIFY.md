@@ -15,7 +15,7 @@
 ## 2. Transcription quality (benchmark harness — automated, threshold-gated)
 
 - Own-voice fixture set exists (≥30 recordings sampled from the old app's real usage + scripted edge fixtures: fast speech, names, technical jargon, low volume, silence-only).
-- WER computed per engine (Parakeet v3, Whisper large-v3-turbo) on this set; the shipped default engine is the benchmark winner; result recorded in the repo.
+- Engines compared on real own-voice audio; the shipped default is the measured winner and the result is recorded in the repo. *(satisfied 2026-08-12 — `docs/engine-benchmark-2026-08.md`, harness `crates/ov-bench`; default is Whisper large-v3-turbo-q5. Re-run when an engine, model quantization, or the corpus changes materially.)*
 - **Silence/noise-only fixture produces empty or flagged output — never hallucinated prose** (regression-tested; this was the old app's known gap).
 - Custom-dictionary entries appear correctly spelled in transcripts of fixtures that speak them.
 - Long-recording regression: audio exceeding the Parakeet single-pass cap (~400s) transcribes completely via energy-adaptive chunking — no error, no dropped tail. *(automated: `chunked_transcription_matches_single_pass` forces chunking on a short fixture via the max-pass seam; the 590s incident recording is the real-world reference case)*

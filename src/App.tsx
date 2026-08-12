@@ -571,11 +571,16 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
 
       <section>
         <h2>Models</h2>
-        <p className="dim">Transcription runs on this Mac. Changes apply on next launch.</p>
+        <p className="dim">
+          Transcription runs on this Mac. Changes apply on next launch. Whisper
+          won the measured comparison on your own recordings — more accurate on
+          names and product codes, faster on long memos, and the only engine
+          that can use your dictionary.
+        </p>
         <div className="choices">
           {[
-            ["parakeet-tdt-0.6b-v3-int8", "Parakeet v3 (fast)"],
-            ["whisper-large-v3-turbo-q5", "Whisper turbo (robust)"],
+            ["whisper-large-v3-turbo-q5", "Whisper turbo (recommended)"],
+            ["parakeet-tdt-0.6b-v3-int8", "Parakeet v3"],
           ].map(([v, label]) => (
             <button
               key={v}
