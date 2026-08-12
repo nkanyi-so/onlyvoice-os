@@ -417,7 +417,7 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({
         "insert_threshold_secs": get("insert_threshold_secs").unwrap_or_else(|| "45".into()),
         "audio_retention_days": get("audio_retention_days").unwrap_or_else(|| "90".into()),
-        "asr_engine": get("asr_engine").unwrap_or_else(|| "parakeet-tdt-0.6b-v3-int8".into()),
+        "asr_engine": get("asr_engine").unwrap_or_else(|| "whisper-large-v3-turbo-q5".into()),
         "polish_enabled": get("polish_enabled").unwrap_or_else(|| "true".into()),
         "polish_keepalive_min": get("polish_keepalive_min").unwrap_or_else(|| "30".into()),
         "polish_model": state.polish.model().to_string(),

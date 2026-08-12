@@ -3077,6 +3077,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ov-bench"
+version = "0.1.0"
+dependencies = [
+ "ov-asr",
+ "ov-audio",
+ "ov-store",
+ "serde_json",
+]
+
+[[package]]
 name = "ov-mac"
 version = "0.1.0"
 dependencies = [

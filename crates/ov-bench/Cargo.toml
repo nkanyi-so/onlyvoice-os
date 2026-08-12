@@ -1,0 +1,15 @@
+[package]
+name = "ov-bench"
+version = "0.1.0"
+edition = "2021"
+description = "OnlyVoice measurement harness: engine A/B over real recordings"
+
+[dependencies]
+ov-asr = { path = "../ov-asr" }
+ov-store = { path = "../ov-store" }
+ov-audio = { path = "../ov-audio" }
+serde_json = "1"
+
+[[bin]]
+name = "ov_ab"
+path = "src/main.rs"
