@@ -6,7 +6,7 @@
 //! while hashing; only a hash match promotes the file to its real name, so a
 //! torn or tampered download can never be loaded as a model.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -100,75 +100,9 @@ pub fn is_installed(spec: &ModelSpec, models_dir: &Path) -> bool {
     })
 }
 
-/// Download every missing file of a model, verifying its pinned SHA-256.
-/// `progress` receives (file_name, downloaded_bytes, total_bytes).
-pub fn download(
-    spec: &ModelSpec,
-    models_dir: &Path,
-    mut progress: impl FnMut(&str, u64, u64),
-) -> Result<()> {
-    let dir = spec.dir(models_dir);
-    std::fs::create_dir_all(&dir)?;
-    for file in spec.files {
-        let target = dir.join(file.name);
-        if target.metadata().map(|m| m.len() == file.bytes).unwrap_or(false) {
-            continue; // already present and sized right
-        }
-        download_one(file, &target, &mut progress)?;
-    }
-    Ok(())
-}
-
-fn download_one(
-    file: &ModelFile,
-    target: &Path,
-    progress: &mut impl FnMut(&str, u64, u64),
-) -> Result<()> {
-    let partial = target.with_extension("partial");
-    // https_only: a redirect must never downgrade to plaintext (DECISIONS #9;
-    // the SHA-256 pin already guarantees integrity, this guards privacy too).
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .build()
-        .into();
-    let mut resp = agent
-        .get(file.url)
-        .call()
-        .map_err(|e| AsrError::Download(format!("{}: {e}", file.name)))?;
-    let mut reader = resp.body_mut().as_reader();
-    let mut out = std::fs::File::create(&partial)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1024 * 1024];
-    let mut downloaded: u64 = 0;
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| AsrError::Download(format!("{}: {e}", file.name)))?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n])?;
-        hasher.update(&buf[..n]);
-        downloaded += n as u64;
-        progress(file.name, downloaded, file.bytes);
-    }
-    out.sync_all()?;
-    drop(out);
-    let actual = hex(&hasher.finalize());
-    if actual != file.sha256 {
-        let _ = std::fs::remove_file(&partial);
-        return Err(AsrError::Checksum {
-            file: file.name.to_string(),
-            expected: file.sha256.to_string(),
-            actual,
-        });
-    }
-    std::fs::rename(&partial, target)?;
-    Ok(())
-}
-
-/// Verify an already-downloaded file against a pinned hash (used by tests and
-/// by a future `--verify` maintenance command).
+/// Verify a downloaded file against its pinned hash. The download tool
+/// (`ov_bench --download`, in the `ov-bench` crate) calls this before a file
+/// is moved into place.
 pub fn verify_file(path: &Path, expected_sha256: &str) -> Result<()> {
     let mut f = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();

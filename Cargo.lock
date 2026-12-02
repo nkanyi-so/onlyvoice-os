@@ -2707,7 +2707,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.19",
  "transcribe-rs",
- "ureq",
 ]
 
 [[package]]
@@ -2733,6 +2732,7 @@ dependencies = [
  "ov-audio",
  "ov-store",
  "serde_json",
+ "ureq",
  "uuid",
 ]
 
