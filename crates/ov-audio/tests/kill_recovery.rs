@@ -7,13 +7,9 @@ use std::time::{Duration, Instant};
 use ov_audio::{recover_all, Manifest, SessionStatus};
 
 fn helper_path() -> std::path::PathBuf {
-    // Cargo puts test binaries in target/<profile>/deps; the helper bin sits
-    // one level up in target/<profile>.
-    let mut p = std::env::current_exe().expect("current exe");
-    p.pop(); // deps/
-    p.pop(); // <profile>/
-    p.push("ov-rec-helper");
-    p
+    // Cargo builds this package's binaries for its integration tests and
+    // hands over the path, wherever the build directory is.
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_ov-rec-helper"))
 }
 
 #[test]
@@ -25,7 +21,7 @@ fn kill_nine_mid_recording_loses_at_most_the_sync_window() {
         .arg(&recordings_dir)
         .stdout(Stdio::piped())
         .spawn()
-        .expect("spawn ov-rec-helper (build it with `cargo build` first)");
+        .expect("spawn ov-rec-helper");
 
     // Read the recording id line the helper prints at start.
     let recording_id = {
