@@ -228,8 +228,12 @@ function TakeSheet({
   // the whole change at once. Learning from each timed save would offer
   // fixes for half-typed words.
   const mountedRef = useRef(true);
+  // Counts keystrokes, so an offer that comes back late is dropped if the
+  // owner has started typing again.
+  const typedRef = useRef(0);
   const settle = useCallback(async (): Promise<void> => {
     await flush();
+    const typedAtStart = typedRef.current;
     const pairs = Object.entries(beforeRef.current);
     beforeRef.current = {};
     for (const [id, before] of pairs) {
@@ -237,7 +241,8 @@ function TakeSheet({
       if (after === undefined || after === before) continue;
       const offered = await api.learnFromEdit(before, after).catch(() => []);
       // Replace, never keep: an older offer may be about a word since fixed.
-      if (mountedRef.current) setFixes(offered);
+      if (mountedRef.current && typedRef.current === typedAtStart)
+        setFixes(offered);
     }
   }, [flush]);
   useEffect(() => {
@@ -252,6 +257,7 @@ function TakeSheet({
     if (sourceId !== null && !(sourceId in beforeRef.current)) {
       beforeRef.current[sourceId] = storedRef.current;
     }
+    typedRef.current += 1;
     setFixes([]);
     setDraft({ source, text: value });
   };
@@ -312,6 +318,10 @@ function TakeSheet({
   const run = async (what: () => Promise<void>, started: string) => {
     setMenuOpen(false);
     try {
+      // Save the edit, then let go of it: what comes back replaces the
+      // text on the sheet, and must not be hidden behind the old edit.
+      await settle();
+      setDraft(null);
       await what();
       say(started);
     } catch (e) {
@@ -390,7 +400,7 @@ function TakeSheet({
           onRewrite={() =>
             run(
               // Save first: the rewrite is made from the stored words.
-              () => settle().then(() => api.rewrite(take.id)),
+              () => api.rewrite(take.id),
               "Rewriting. The text of this take is going to Claude.",
             )
           }
