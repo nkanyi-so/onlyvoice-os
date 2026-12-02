@@ -320,3 +320,51 @@ fn retention_finds_only_expired_done_recordings() {
         .unwrap()
         .is_empty());
 }
+
+/// The two reads the window's list is built from are account-scoped too,
+/// and the head really is only the head.
+#[test]
+fn list_reads_are_scoped_and_the_head_is_only_the_opening() {
+    let (store, a, b) = store_with_two_accounts();
+    seed_recording(&store, &a, "rec-a1");
+    seed_recording(&store, &b, "rec-b1");
+    store
+        .insert_recording("rec-a2", &a, "/tmp/rec-a2", 5_000, Some("mic"))
+        .unwrap();
+    store
+        .insert_transcript(
+            &a,
+            "rec-a1",
+            "engine-old",
+            "first attempt at the words",
+            None,
+        )
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    store
+        .insert_transcript(
+            &a,
+            "rec-a1",
+            "engine-new",
+            "héllo there, this is the take",
+            None,
+        )
+        .unwrap();
+
+    // Newest first, and only this account's.
+    let times = store.recording_times(&a).unwrap();
+    assert_eq!(
+        times,
+        vec![("rec-a2".to_string(), 5_000), ("rec-a1".to_string(), 1_000)]
+    );
+    assert_eq!(store.recording_times(&b).unwrap().len(), 1);
+
+    // The latest transcript's opening characters (characters, not bytes).
+    assert_eq!(
+        store.transcript_head(&a, "rec-a1", 5).unwrap(),
+        Some(("héllo".to_string(), "engine-new".to_string()))
+    );
+    // No transcript yet, and another account's recording: nothing.
+    assert_eq!(store.transcript_head(&a, "rec-a2", 120).unwrap(), None);
+    assert_eq!(store.transcript_head(&b, "rec-a1", 120).unwrap(), None);
+}

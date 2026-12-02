@@ -1,0 +1,178 @@
+/* The pill: a small capsule near the bottom of the screen while a take is
+   being recorded or worked on. The window is transparent; only the pill and
+   the line under it paint. Its colours are fixed (it sits on the desktop,
+   not in the window), so it reads the same in light and dark. */
+@import "@fontsource-variable/geist/wght.css";
+@import "@fontsource-variable/geist-mono/wght.css";
+
+/* Only in the pill's own window (main.tsx marks it): the stylesheet is
+   bundled with the main window's, and must not make that one transparent
+   or stop it scrolling. */
+html.pill-window,
+html.pill-window body,
+html.pill-window #root {
+  margin: 0;
+  background: transparent !important;
+  overflow: hidden;
+}
+
+.pillwrap {
+  font-family: "Geist Variable", Geist, system-ui, sans-serif;
+}
+
+/* The page of every state shows them still. */
+.pill-still .pillwrap {
+  animation: none;
+  align-items: flex-start;
+}
+
+.pillwrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+  animation: pill-rise 120ms ease-out;
+}
+
+@keyframes pill-rise {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  box-sizing: border-box;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: #1f2023;
+  color: #eceae4;
+  font-size: 15px;
+  border: 1px solid #3a3c40;
+  white-space: nowrap;
+}
+
+.pill-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.pill-dot-live {
+  background: #e0705f;
+}
+
+.pill-dot-paused {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px #a3a5ab;
+}
+
+.pill-dot-trouble {
+  background: #e0b25f;
+}
+
+.pill-dot-gone {
+  background: #5e6066;
+}
+
+.pill-bars {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+}
+
+.pill-bars span {
+  width: 3px;
+  border-radius: 2px;
+  background: #eceae4;
+  transition: height 90ms linear;
+}
+
+.pill-bars-flat span {
+  height: 4px !important;
+  background: #a3a5ab;
+}
+
+.pill-time {
+  font-family: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+  font-size: 13px;
+  color: #a3a5ab;
+}
+
+.pill-tag {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pill-tag-clean {
+  background: #24322a;
+  color: #8cc79a;
+}
+
+.pill-tag-rewrite {
+  background: #eceae4;
+  color: #1f2023;
+}
+
+.pill-tag-as_spoken {
+  box-shadow: inset 0 0 0 1px #5e6066;
+  color: #eceae4;
+}
+
+.pill-button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #5e6066;
+  border-radius: 999px;
+  background: transparent;
+  color: #eceae4;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pill-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pill-button:focus-visible {
+  outline: 2px solid #8cc79a;
+  outline-offset: 2px;
+}
+
+/* The line under the pill. It carries its own backing so it stays legible
+   over any desktop picture. */
+.pill-under {
+  font-size: 12.5px;
+  color: #c9cbd1;
+  background: rgba(31, 32, 35, 0.86);
+  border-radius: 999px;
+  padding: 2px 10px;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pillwrap {
+    animation: none;
+  }
+  .pill-bars span {
+    transition: none;
+  }
+}

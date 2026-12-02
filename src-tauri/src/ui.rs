@@ -54,6 +54,9 @@ pub struct RecordingDetail {
     /// The newest rewrite of this take, when one was ever made. Its
     /// existence means the transcript text was sent to the hosted model.
     pub rewrite_id: Option<String>,
+    /// True once this take's text has been sent for a rewrite, whether or
+    /// not anything usable came back. The window's trust line follows it.
+    pub rewrite_sent: bool,
     pub rewrite: Option<String>,
     pub rewrite_model: Option<String>,
     /// Some ⇒ the checker set this rewrite aside; the take stays at Clean
@@ -68,15 +71,12 @@ fn row_from(
     discards: &crate::discard::Discards,
 ) -> RecordingRow {
     let discarded_at = discards.get(&r.id).copied();
-    let (first_line, engine) = store
-        .transcripts_for(account, &r.id)
-        .ok()
-        .and_then(|ts| ts.last().cloned())
-        .map(|t| {
-            let first: String = t.text.chars().take(120).collect();
-            (Some(first), Some(t.engine))
-        })
-        .unwrap_or((None, None));
+    // Only the opening of the transcript: a row shows one line, and the
+    // list can be hundreds of takes long.
+    let (first_line, engine) = match store.transcript_head(account, &r.id, 120) {
+        Ok(Some((head, engine))) => (Some(head), Some(engine)),
+        _ => (None, None),
+    };
     RecordingRow {
         id: r.id.clone(),
         title: r.title.clone(),
@@ -92,30 +92,99 @@ fn row_from(
     }
 }
 
+/// How many rows the list must ask for so that it reaches back to
+/// `since_ms`: at least `limit`, and every take that started at or after
+/// that time. `times` is newest first.
+fn rows_to_reach(times: &[u64], limit: u32, since_ms: Option<u64>) -> u32 {
+    let Some(since) = since_ms else { return limit };
+    let reaching = times.iter().take_while(|&&t| t >= since).count();
+    limit.max(u32::try_from(reaching).unwrap_or(u32::MAX))
+}
+
+/// The rows of the list. For kept takes: the newest `limit`, or more when
+/// `since_ms` asks the list to reach back to a day further down ("jump to
+/// a day"). For discarded takes: all of them, however many takes have been
+/// made since, because each must stay reachable for its whole day of grace.
+///
+/// Discards are a settings value, not a column, so they are filtered here
+/// after the query. The query therefore asks for enough extra rows to make
+/// up for the ones filtered out, and the result is cut to `limit` after.
+fn list_rows(
+    store: &ov_store::Store,
+    account_id: &str,
+    search: Option<&str>,
+    limit: u32,
+    want_discarded: bool,
+    since_ms: Option<u64>,
+) -> Result<Vec<RecordingRow>, String> {
+    let discards = crate::discard::load(store, account_id);
+    let mut limit = limit;
+    if since_ms.is_some() && search.is_none() && !want_discarded {
+        let times: Vec<u64> = store
+            .recording_times(account_id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|(id, _)| !discards.contains_key(id))
+            .map(|(_, at)| at)
+            .collect();
+        limit = rows_to_reach(&times, limit, since_ms);
+    }
+    let fetch = if want_discarded {
+        u32::MAX
+    } else {
+        limit.saturating_add(u32::try_from(discards.len()).unwrap_or(u32::MAX))
+    };
+    let recs = store
+        .list_recordings(account_id, fetch, search)
+        .map_err(|e| e.to_string())?;
+    let mut rows: Vec<RecordingRow> = recs
+        .iter()
+        .filter(|r| discards.contains_key(&r.id) == want_discarded)
+        .map(|r| row_from(store, account_id, r, &discards))
+        .collect();
+    if !want_discarded {
+        rows.truncate(limit as usize);
+    }
+    Ok(rows)
+}
+
+/// The window asks for a screenful and then for more as the list is
+/// scrolled; see [`list_rows`].
 #[tauri::command]
 pub fn ui_list_recordings(
     app: AppHandle,
     search: Option<String>,
     limit: Option<u32>,
     discarded: Option<bool>,
+    since_ms: Option<u64>,
 ) -> Result<Vec<RecordingRow>, String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
-    let recs = store
-        .list_recordings(
-            &state.account_id,
-            limit.unwrap_or(200),
-            search.as_deref().filter(|s| !s.trim().is_empty()),
-        )
-        .map_err(|e| e.to_string())?;
-    // History shows kept recordings; the "Discarded" view shows only the
-    // thrown-away takes that are still recoverable.
+    list_rows(
+        &store,
+        &state.account_id,
+        search.as_deref().filter(|s| !s.trim().is_empty()),
+        limit.unwrap_or(200),
+        discarded.unwrap_or(false),
+        since_ms,
+    )
+}
+
+/// When each kept take started, newest first (or each discarded one).
+/// Numbers only: the window turns them into the list of days to jump to
+/// and knows from the count whether there are more takes to load.
+#[tauri::command]
+pub fn ui_take_times(app: AppHandle, discarded: Option<bool>) -> Result<Vec<u64>, String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock_safe();
     let want_discarded = discarded.unwrap_or(false);
     let discards = crate::discard::load(&store, &state.account_id);
-    Ok(recs
-        .iter()
-        .filter(|r| discards.contains_key(&r.id) == want_discarded)
-        .map(|r| row_from(&store, &state.account_id, r, &discards))
+    Ok(store
+        .recording_times(&state.account_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|(id, _)| discards.contains_key(id) == want_discarded)
+        .map(|(_, at)| at)
         .collect())
 }
 
@@ -158,6 +227,13 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
             .and_then(|p| p.gate_issues.clone())
             .filter(|s| !s.is_empty()),
         rewrite_id: rewrite.as_ref().map(|p| p.id.clone()),
+        // A stored rewrite proves a send too (takes from before the mark).
+        rewrite_sent: crate::rewrite::shows_as_sent(
+            &store,
+            &state.account_id,
+            &rec.id,
+            rewrite.is_some(),
+        ),
         rewrite: rewrite
             .as_ref()
             .map(|p| p.edited_text.clone().unwrap_or_else(|| p.text.clone())),
@@ -197,7 +273,10 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
             crate::pipeline::store_polish_public(&state, &Some(transcript_id), &outcome);
             let _ = handle.emit("ov://history-changed", ());
         } else {
-            let _ = handle.emit("ov://notice", "Polish failed — raw transcript unchanged");
+            let _ = handle.emit(
+                "ov://notice",
+                "Clean didn't finish. Your words are unchanged.",
+            );
         }
     });
     Ok(())
@@ -209,6 +288,9 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn ui_rewrite(app: AppHandle, id: String) -> Result<(), String> {
     let state = app.state::<AppState>();
+    if !crate::rewrite::rewrite_enabled(&state.store.lock_safe(), &state.account_id) {
+        return Err("Rewrite is turned off in Settings".into());
+    }
     if !state.rewrite_key.is_present() {
         return Err("Rewrite needs an API key — add one in Settings".into());
     }
@@ -230,9 +312,19 @@ pub fn ui_rewrite(app: AppHandle, id: String) -> Result<(), String> {
             "ov://rewrite",
             serde_json::json!({ "recording_id": id, "state": "start" }),
         );
-        let result = crate::pipeline::rewrite_and_store(&state, &Some(transcript_id), &raw, None);
+        let result = crate::pipeline::rewrite_and_store(
+            &handle,
+            &state,
+            &id,
+            &Some(transcript_id),
+            &raw,
+            None,
+        );
         if let crate::rewrite::Attempt::Unavailable(why) = &result {
-            let _ = handle.emit("ov://notice", format!("{why} — Clean used"));
+            let _ = handle.emit(
+                "ov://notice",
+                format!("{why} — {}", crate::pipeline::fallback_note(&state)),
+            );
         }
         let _ = handle.emit(
             "ov://rewrite",
@@ -260,15 +352,9 @@ pub fn ui_rewrite_key_clear(app: AppHandle) -> Result<(), String> {
 pub fn ui_save_polish_edit(app: AppHandle, polish_id: String, text: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
-    let previous = store
-        .polish_texts(&state.account_id, &polish_id)
-        .map(|(orig, edited)| edited.unwrap_or(orig))
-        .unwrap_or_default();
     store
         .save_polish_edit(&state.account_id, &polish_id, &text)
-        .map_err(|e| e.to_string())?;
-    learn_from_edit(&state, &store, &previous, &text);
-    Ok(())
+        .map_err(|e| e.to_string())
 }
 
 // ── corrections (learned vocabulary) ───────────────────────────────────────
@@ -359,31 +445,79 @@ pub fn ui_save_transcript_edit(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
-    let previous = store
-        .transcript_texts(&state.account_id, &transcript_id)
-        .map(|(orig, edited)| edited.unwrap_or(orig))
-        .unwrap_or_default();
     store
         .save_transcript_edit(&state.account_id, &transcript_id, &text)
-        .map_err(|e| e.to_string())?;
-    learn_from_edit(&state, &store, &previous, &text);
-    Ok(())
+        .map_err(|e| e.to_string())
 }
 
 /// Mine an edit for vocabulary the app got wrong. Replacement rules land as
 /// suggestions (they need approval — a wrong rule corrupts future text);
 /// canonical terms go straight into the dictionary, which only ever biases
 /// recognition and can be removed in Settings.
-fn learn_from_edit(state: &AppState, store: &ov_store::Store, before: &str, after: &str) {
+/// Record the word fixes an edit contains, and return the ones worth
+/// offering to make permanent right there in the sheet.
+///
+/// Recording is a suggestion only. Nothing reaches the dictionary or the
+/// correction pass until the owner says "Always" (in the sheet) or "Always
+/// fix" (in settings): an unapproved write would let ordinary editorial
+/// rewrites bias recognition.
+/// Called when an edit has settled (the owner left the text, changed level,
+/// inserted or copied), with the text as it was when they started and as it
+/// is now. Saving happens far more often, mid-word; learning from those
+/// half-typed states would offer fixes like "sanches" to "Sanch".
+#[tauri::command]
+pub fn ui_learn_from_edit(
+    app: AppHandle,
+    before: String,
+    after: String,
+) -> Result<Vec<CorrectionRow>, String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock_safe();
+    Ok(learn_from_edit(&state, &store, &before, &after))
+}
+
+fn learn_from_edit(
+    state: &AppState,
+    store: &ov_store::Store,
+    before: &str,
+    after: &str,
+) -> Vec<CorrectionRow> {
     if before.is_empty() || before == after {
-        return;
+        return Vec::new();
     }
-    for rule in ov_asr::mine_corrections(before, after) {
-        // Suggestion only. Nothing reaches the dictionary or the correction
-        // pass without an explicit approval in Settings — an unapproved
-        // write would let ordinary editorial rewrites bias recognition.
+    let mined = ov_asr::mine_corrections(before, after);
+    for rule in &mined {
         let _ = store.upsert_correction(&state.account_id, &rule.heard, &rule.meant);
     }
+    let known = store
+        .list_corrections(&state.account_id, None)
+        .unwrap_or_default();
+    offers_for(&mined, known)
+}
+
+/// Of the fixes just mined from an edit, the ones to offer: still only a
+/// suggestion (not already approved, not dismissed) and safe to apply
+/// automatically. A fix that is too ambiguous to ever auto-apply is not
+/// offered, because "Always" would be a promise the app cannot keep.
+fn offers_for(mined: &[ov_asr::MinedRule], known: Vec<ov_store::Correction>) -> Vec<CorrectionRow> {
+    known
+        .into_iter()
+        .filter(|c| c.status == ov_store::CorrectionStatus::Suggested)
+        .filter(|c| {
+            mined
+                .iter()
+                .any(|m| m.heard.trim().to_lowercase() == c.heard && m.meant.trim() == c.meant)
+        })
+        .filter(|c| ov_asr::is_auto_applicable(&c.heard, &c.meant))
+        .map(|c| CorrectionRow {
+            auto_applicable: true,
+            id: c.id,
+            heard: c.heard,
+            meant: c.meant,
+            hits: c.hits,
+            status: c.status.as_str().to_string(),
+        })
+        .collect()
 }
 
 /// Delete a recording: DB row (cascades) AND its audio directory.
@@ -408,7 +542,9 @@ pub fn ui_delete_recording(app: AppHandle, id: String) -> Result<(), String> {
     }
     store
         .delete_recording(&state.account_id, &id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    crate::rewrite::forget_sent(&store, &state.account_id, &id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -482,14 +618,34 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
     Ok(())
 }
 
+/// Other settings a change carries with it. Choosing Clean as the standing
+/// level asks for the local clean-up, so it switches that on if an earlier
+/// version had it off. Choosing As spoken or Rewrite asks for no such
+/// thing, and leaves an "off" alone.
+fn settings_implied_by(key: &str, value: &str) -> Vec<(&'static str, &'static str)> {
+    if key == "default_level" && value == "clean" {
+        vec![("polish_enabled", "true")]
+    } else {
+        Vec::new()
+    }
+}
+
 #[tauri::command(async)]
-pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
+pub fn ui_get_settings(app: AppHandle, check_key: bool) -> Result<serde_json::Value, String> {
     let state = app.state::<AppState>();
     // Probe before taking the store lock: a network wait must never be held
     // against the lock the recording path needs.
     let ollama_available = state.polish.available();
     // Same for the Keychain, which may show a prompt.
-    let rewrite_key_present = state.rewrite_key.is_present();
+    // Only when asked (settings is open): the main window loads at launch,
+    // and launch must never read the Keychain. Otherwise report what this
+    // run already knows, which may be nothing (null).
+    let rewrite_key_present: Option<bool> = if check_key {
+        Some(state.rewrite_key.is_present())
+    } else {
+        state.rewrite_key.known_present()
+    };
+    let hotkey_problem = state.hotkey_problem.lock_safe().clone();
     let store = state.store.lock_safe();
     let get = |k: &str| store.get_setting(&state.account_id, k).ok().flatten();
     Ok(serde_json::json!({
@@ -503,7 +659,10 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
         "polish_model_running": state.polish.model().to_string(),
         "ollama_available": ollama_available,
         "rewrite_model": crate::rewrite::model_setting(&store, &state.account_id),
-        "rewrite_available": rewrite_key_present,
+        "rewrite_key_present": rewrite_key_present,
+        "hotkey_problem": hotkey_problem,
+        "rewrite_enabled": crate::rewrite::rewrite_enabled(&store, &state.account_id),
+        "default_level": crate::rewrite::default_level(&store, &state.account_id).as_str(),
         // Every host this app may talk to, and what goes there.
         "network": [
             { "host": "127.0.0.1:11434", "what": "Ollama on this Mac: transcript text, for Clean" },
@@ -573,6 +732,13 @@ pub fn validate_setting(key: &str, value: &str) -> Result<String, String> {
             }
             Ok(value.to_string())
         }
+        "default_level" => crate::rewrite::Level::parse(value)
+            .map(|level| level.as_str().to_string())
+            .ok_or_else(|| "the level must be as_spoken, clean or rewrite".to_string()),
+        "rewrite_enabled" => match value {
+            "true" | "false" => Ok(value.to_string()),
+            _ => Err("rewrite_enabled must be true or false".into()),
+        },
         "rewrite_model" => {
             if value.starts_with("claude-") && ov_polish::rewrite::is_valid_model_id(value) {
                 Ok(value.to_string())
@@ -615,6 +781,19 @@ mod setting_tests {
         ] {
             assert_eq!(validate_setting("polish_model", model).unwrap(), model);
         }
+    }
+
+    #[test]
+    fn the_level_and_the_rewrite_switch_take_only_their_own_values() {
+        for level in ["as_spoken", "clean", "rewrite"] {
+            assert_eq!(validate_setting("default_level", level).unwrap(), level);
+        }
+        assert!(validate_setting("default_level", "polished").is_err());
+        assert_eq!(
+            validate_setting("rewrite_enabled", "false").unwrap(),
+            "false"
+        );
+        assert!(validate_setting("rewrite_enabled", "off").is_err());
     }
 
     #[test]
@@ -664,7 +843,9 @@ mod setting_tests {
 
 #[tauri::command]
 pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
-    const ALLOWED: [&str; 7] = [
+    const ALLOWED: [&str; 9] = [
+        "default_level",
+        "rewrite_enabled",
         "rewrite_model",
         "insert_threshold_secs",
         "audio_retention_days",
@@ -682,6 +863,9 @@ pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), 
     store
         .set_setting(&state.account_id, &key, &value)
         .map_err(|e| e.to_string())?;
+    for (also, to) in settings_implied_by(&key, &value) {
+        let _ = store.set_setting(&state.account_id, also, to);
+    }
     if key == "asr_engine" || key == "polish_model" || key == "polish_keepalive_min" {
         let _ = app.emit("ov://notice", "Model change applies on next launch");
     }
@@ -748,5 +932,162 @@ pub fn ui_review_insert(app: AppHandle, text: String) -> Result<(), String> {
 pub fn ui_hud_interactive(app: AppHandle, interactive: bool) {
     if let Some(w) = app.get_webview_window("hud") {
         let _ = w.set_ignore_cursor_events(!interactive);
+    }
+}
+
+#[cfg(test)]
+mod list_reach_tests {
+    use super::{list_rows, rows_to_reach};
+    use ov_store::{RecordingStatus, Store};
+
+    /// A store with takes "t0".."tN", t0 the oldest, one second apart.
+    fn store_with_takes(n: u64) -> (Store, String) {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.create_account("Me").unwrap().id;
+        for i in 0..n {
+            let id = format!("t{i}");
+            store
+                .insert_recording(&id, &account, "/tmp/x", 1_000 * (i + 1), None)
+                .unwrap();
+            store
+                .finish_recording(
+                    &account,
+                    &id,
+                    1_000 * (i + 1) + 500,
+                    0.5,
+                    false,
+                    RecordingStatus::Done,
+                )
+                .unwrap();
+        }
+        (store, account)
+    }
+
+    fn ids(rows: &[super::RecordingRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    /// A discarded take must stay reachable for its whole day of grace,
+    /// however many takes have been made since: the Discarded view is never
+    /// cut to the newest few.
+    #[test]
+    fn a_discarded_take_is_listed_however_many_takes_came_after_it() {
+        let (store, account) = store_with_takes(40);
+        crate::discard::mark(&store, &account, "t1", 5).unwrap();
+        // A page of 10: the discard is 38 takes down, far outside it.
+        let discarded = list_rows(&store, &account, None, 10, true, None).unwrap();
+        assert_eq!(ids(&discarded), ["t1"]);
+        // And it is not in the kept list at any depth.
+        let kept = list_rows(&store, &account, None, 100, false, None).unwrap();
+        assert_eq!(kept.len(), 39);
+        assert!(!ids(&kept).contains(&"t1"));
+    }
+
+    /// Discards inside a page must not shorten it: a short page reads as
+    /// "that was everything" and would hide the takes after it.
+    #[test]
+    fn a_page_of_kept_takes_is_full_even_with_discards_inside_it() {
+        let (store, account) = store_with_takes(40);
+        for id in ["t39", "t37", "t30"] {
+            crate::discard::mark(&store, &account, id, 5).unwrap();
+        }
+        let page = list_rows(&store, &account, None, 10, false, None).unwrap();
+        assert_eq!(page.len(), 10);
+        assert_eq!(page[0].id, "t38");
+        // Reaching back to a time counts kept takes only: t20 started at
+        // 21 000 ms, and 17 kept takes started at or after it.
+        let reached = list_rows(&store, &account, None, 10, false, Some(21_000)).unwrap();
+        assert_eq!(reached.len(), 17);
+        assert_eq!(reached.last().unwrap().id, "t20");
+    }
+
+    /// Jumping to a day asks for every take back to that day, never fewer
+    /// than a normal screenful.
+    #[test]
+    fn the_list_reaches_back_to_the_day_asked_for() {
+        // Newest first.
+        let times = [900, 800, 700, 600, 500, 400];
+        assert_eq!(rows_to_reach(&times, 3, None), 3);
+        // Back to 500: five takes started at or after it.
+        assert_eq!(rows_to_reach(&times, 3, Some(500)), 5);
+        // A day that the screenful already covers changes nothing.
+        assert_eq!(rows_to_reach(&times, 3, Some(800)), 3);
+        // Earlier than everything: all of them.
+        assert_eq!(rows_to_reach(&times, 3, Some(0)), 6);
+        assert_eq!(rows_to_reach(&[], 3, Some(0)), 3);
+    }
+}
+
+#[cfg(test)]
+mod implied_setting_tests {
+    use super::settings_implied_by;
+
+    /// Only asking for Clean switches the local clean-up on. Picking As
+    /// spoken or Rewrite must not quietly undo an earlier "off".
+    #[test]
+    fn only_choosing_clean_turns_the_clean_up_on() {
+        assert_eq!(
+            settings_implied_by("default_level", "clean"),
+            vec![("polish_enabled", "true")]
+        );
+        assert!(settings_implied_by("default_level", "as_spoken").is_empty());
+        assert!(settings_implied_by("default_level", "rewrite").is_empty());
+        assert!(settings_implied_by("rewrite_enabled", "true").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::offers_for;
+    use ov_store::Store;
+
+    fn mined(heard: &str, meant: &str) -> ov_asr::MinedRule {
+        ov_asr::MinedRule {
+            heard: heard.into(),
+            meant: meant.into(),
+        }
+    }
+
+    /// Fixing a product name in the sheet offers "Always" for that fix, and
+    /// only while it is still an open suggestion.
+    #[test]
+    fn a_word_fix_is_offered_until_it_is_answered() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_default_account().unwrap().id;
+        let rules = ov_asr::mine_corrections(
+            "we shipped it with cloud code yesterday",
+            "we shipped it with Claude Code yesterday",
+        );
+        assert!(!rules.is_empty(), "the edit is a word fix");
+        for rule in &rules {
+            store
+                .upsert_correction(&account, &rule.heard, &rule.meant)
+                .unwrap();
+        }
+        let offered = offers_for(&rules, store.list_corrections(&account, None).unwrap());
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].meant, "Claude Code");
+        assert_eq!(offered[0].status, "suggested");
+
+        // "Always": approved, so it is not offered again.
+        store
+            .set_correction_status(
+                &account,
+                &offered[0].id,
+                ov_store::CorrectionStatus::Approved,
+            )
+            .unwrap();
+        assert!(offers_for(&rules, store.list_corrections(&account, None).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn fixes_from_other_edits_are_not_offered() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_default_account().unwrap().id;
+        store
+            .upsert_correction(&account, "only voice", "OnlyVoice")
+            .unwrap();
+        let this_edit = [mined("cloud code", "Claude Code")];
+        assert!(offers_for(&this_edit, store.list_corrections(&account, None).unwrap()).is_empty());
     }
 }

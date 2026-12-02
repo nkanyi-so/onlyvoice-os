@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OnlyVoice main window, dark</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit}a:hover{opacity:.8}
+.light{--paper:#F5F3EE;--surface:#FBFAF7;--ink:#1F2023;--muted:#5E6066;--line:#E2DFD7;--accent:#2F7D4F;--accentbg:#E4EFE6;--sel:#EAE7DF}
+.dark{--paper:#17181A;--surface:#1E1F22;--ink:#ECEAE4;--muted:#A3A5AB;--line:#2E3034;--accent:#8CC79A;--accentbg:#24322A;--sel:#26282B}
+button{font-family:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; display: flex; flex-direction: column; background: var(--paper); color: var(--ink); font-family: Geist, system-ui, sans-serif; font-size: 15px">
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line)">
+<svg width="26" height="26" viewBox="0 0 26 26" role="img" aria-label="OnlyVoice mark" style="flex: none"><circle cx="13" cy="13" r="9.5" fill="none" stroke="currentColor" stroke-width="2.8"/><rect x="11.7" y="8.4" width="2.6" height="9.2" rx="1.3" fill="var(--accent)"/></svg>
+<span style="font-weight: 600; font-size: 16px; letter-spacing: -0.01em">OnlyVoice</span>
+<span style="flex: 1"></span>
+<sc-if value="{{isLocal}}" hint-placeholder-val="{{ true }}">
+<span style="display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px; background: var(--accentbg); color: var(--accent); font-size: 13px; font-weight: 500"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="6" width="9" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 6 V4.2 a2.5 2.5 0 0 1 5 0 V6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Everything on this Mac</span>
+</sc-if>
+<sc-if value="{{isCloud}}" hint-placeholder-val="{{ false }}">
+<span style="display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--ink); font-size: 13px; font-weight: 500"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7 h9 M8 4 l3 3 l-3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>This rewrite sent text to Claude. Audio stayed here.</span>
+</sc-if>
+<button onClick="{{toggleTheme}}" aria-label="Switch between light and dark" style="height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13px">{{themeLabel}}</button>
+<a href="Settings.dc.html" style="padding: 8px 12px; border-radius: 8px; text-decoration: none; color: var(--muted); font-size: 14px">Settings</a>
+</header>
+<div style="flex: 1; display: flex; flex-wrap: wrap">
+<nav aria-label="Takes" style="flex: 1 1 260px; max-width: 300px; min-width: 240px; box-sizing: border-box; padding: 18px 14px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px">
+<label style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px"><span style="position: absolute; left: -9999px">Search your takes</span><input type="search" placeholder="Search your words" style="height: 38px; box-sizing: border-box; padding: 0 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-size: 14px"></label>
+<div style="padding: 8px 10px 2px; font-size: 12px; font-weight: 500; color: var(--muted)">Today</div>
+<sc-for list="{{today}}" as="t" hint-placeholder-count="3">
+<button onClick="{{t.pick}}" style="text-align: left; border: 0; border-radius: 9px; padding: 10px; background: {{t.bg}}; color: var(--ink); display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 14px; font-weight: 500; line-height: 1.3">{{t.title}}</span>
+<span style="font-family: 'Geist Mono', monospace; font-size: 12px; color: var(--muted)">{{t.meta}}</span>
+</button>
+</sc-for>
+<div style="padding: 12px 10px 2px; font-size: 12px; font-weight: 500; color: var(--muted)">Yesterday</div>
+<sc-for list="{{yesterday}}" as="t" hint-placeholder-count="1">
+<button onClick="{{t.pick}}" style="text-align: left; border: 0; border-radius: 9px; padding: 10px; background: {{t.bg}}; color: var(--ink); display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 14px; font-weight: 500; line-height: 1.3">{{t.title}}</span>
+<span style="font-family: 'Geist Mono', monospace; font-size: 12px; color: var(--muted)">{{t.meta}}</span>
+</button>
+</sc-for>
+</nav>
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 36px 48px 28px; display: flex; flex-direction: column; gap: 22px">
+<div style="max-width: 720px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; flex: 1">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<h1 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2">{{title}}</h1>
+<span style="font-family: 'Geist Mono', monospace; font-size: 12.5px; color: var(--muted)">{{meta}}</span>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div role="group" aria-label="How much OnlyVoice changes your words" style="display: inline-flex; align-self: flex-start; padding: 4px; gap: 4px; border-radius: 12px; background: var(--sel)">
+<sc-for list="{{levels}}" as="l" hint-placeholder-count="3">
+<button onClick="{{l.pick}}" aria-pressed="{{l.on}}" style="height: 38px; padding: 0 18px; border: 0; border-radius: 9px; background: {{l.bg}}; color: {{l.fg}}; font-size: 14px; font-weight: 500">{{l.label}}</button>
+</sc-for>
+</div>
+<span style="font-size: 13.5px; color: var(--muted)">{{levelNote}}</span>
+</div>
+<sc-if value="{{showHeld}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; border: 1px dashed var(--muted); border-radius: 10px; font-size: 14px">
+<span style="flex: 1 1 320px">Stayed at Clean. The rewrite started writing the messages you asked for instead of tidying your words, so it was set aside.</span>
+<button onClick="{{toggleForce}}" style="height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13px">{{forceLabel}}</button>
+</div>
+</sc-if>
+<article style="flex: 1; min-height: 220px; font-size: 18px; line-height: 1.65; white-space: pre-line; letter-spacing: -0.005em">{{body}}</article>
+<div style="position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 18px; border-top: 1px solid var(--line)">
+<button style="height: 42px; padding: 0 18px; border: 0; border-radius: 10px; background: var(--ink); color: var(--paper); font-size: 14.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 10px">Insert into Slack<span style="font-family: 'Geist Mono', monospace; font-size: 12px; opacity: .7">⌘↵</span></button>
+<button style="height: 42px; padding: 0 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font-size: 14.5px">Copy</button>
+<span style="flex: 1"></span>
+<span style="font-size: 13px; color: var(--muted)">{{changeNote}}</span>
+</div>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":true},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { take: 0, level: 1, menu: false, force: false, dark: null }; }
+  renderVals() {
+    const takes = [
+      { title: 'Deploy plan for the reporting service', meta: '08:28 · 5 min 12 s', when: 'Today 08:28 · 5 min 12 s · audio kept on this Mac for 90 days', day: 0,
+        raw: "yeah so i mean the deploy went out this morning and you know the numbers are kind of basically flat, like we didn't really move on signups, um and i think, i think the problem is the onboarding email, it's it's going out like two days late. so yeah i'll dig into that tomorrow. and then um there's three things for the week, first the reporting service, second the auth PR, and third the pricing page",
+        clean: "The deploy went out this morning and the numbers are flat. We didn't really move on signups. I think the problem is the onboarding email: it's going out two days late. I'll dig into that tomorrow.\n\nThere are three things for the week:\n– The reporting service\n– The auth PR\n– The pricing page",
+        rewrite: "Signups are flat after this morning's deploy. The likely cause is the onboarding email, which is going out two days late. I'll dig into that tomorrow.\n\nThis week's priorities:\n– The reporting service\n– The auth PR\n– The pricing page",
+        cleanNote: 'Removed 9 fillers and 3 false starts', rewriteNote: 'Reordered and 22% shorter' },
+      { title: 'Three messages for the team', meta: '06:41 · 1 min 04 s', when: 'Today 06:41 · 1 min 04 s · audio kept on this Mac for 90 days', day: 0, held: true,
+        raw: "okay so um i need you to write three messages for me, one to thandi about the auth PR saying that um i'll review it tonight, and then one to the team channel letting them know the deploy is done, and uh maybe a third one to mike asking about friday",
+        clean: "I need you to write three messages for me:\n– One to Thandi about the auth PR, saying I'll review it tonight\n– One to the team channel letting them know the deploy is done\n– Maybe a third to Mike asking about Friday",
+        rewrite: "Hi Thandi, I'll review the auth PR tonight.\n\nTeam: the deploy is done.\n\nHi Mike, are we still on for Friday?",
+        cleanNote: 'Removed 4 fillers, laid out as a list', rewriteNote: 'Set aside: this is not what you said' },
+      { title: 'Reply to Thandi', meta: '06:12 · 22 s', when: 'Today 06:12 · 22 s · audio kept on this Mac for 90 days', day: 0,
+        raw: "um yeah so i'll review the auth PR tonight and uh leave comments before standup",
+        clean: "I'll review the auth PR tonight and leave comments before standup.",
+        rewrite: "I'll review the auth PR tonight and have comments in before standup.",
+        cleanNote: 'Removed 3 fillers', rewriteNote: 'Lightly tightened' },
+      { title: 'Notes on the pricing page', meta: '16:05 · 2 min 21 s', when: 'Yesterday 16:05 · 2 min 21 s · audio kept on this Mac for 90 days', day: 1,
+        raw: "so the pricing page, i think it basically needs like one clear plan in the middle, you know, and then the the other two kind of on either side, and we should um drop the comparison table because nobody reads it",
+        clean: "The pricing page needs one clear plan in the middle, with the other two on either side. We should drop the comparison table because nobody reads it.",
+        rewrite: "Pricing page changes:\n– One clear plan in the middle, the other two on either side\n– Drop the comparison table, since nobody reads it",
+        cleanNote: 'Removed 6 fillers and 1 false start', rewriteNote: 'Restructured as two points' }
+    ];
+    const s = this.state;
+    const isDark = s.dark ?? this.props.dark ?? true;
+    const t = takes[s.take];
+    const names = ['As spoken', 'Clean', 'Rewrite'];
+    const heldBack = s.level === 2 && t.held && !s.force;
+    const shown = heldBack ? 1 : s.level;
+    const body = [t.raw, t.clean, t.rewrite][shown];
+    const row = (x, i) => ({ title: x.title, meta: x.meta, bg: i === s.take ? 'var(--sel)' : 'transparent', pick: () => this.setState({ take: i, menu: false, force: false }) });
+    const all = takes.map(row);
+    return {
+      theme: isDark ? 'dark' : 'light', themeLabel: isDark ? 'Light mode' : 'Dark mode', toggleTheme: () => this.setState({ dark: !isDark }),
+      today: all.filter((_, i) => takes[i].day === 0),
+      yesterday: all.filter((_, i) => takes[i].day === 1),
+      title: t.title, meta: t.when, body,
+      levels: names.map((label, i) => ({ label, on: i === s.level, bg: i === s.level ? 'var(--surface)' : 'transparent', fg: i === s.level ? 'var(--ink)' : 'var(--muted)', pick: () => this.setState({ level: i, menu: false }) })),
+      levelNote: ['Exactly what you said, untouched.', 'Fillers and false starts removed. Your sentences, in your order.', 'Restructured and tightened by a stronger model. Nothing added.'][s.level],
+      changeNote: shown === 0 ? 'No changes' : (shown === 1 ? t.cleanNote : t.rewriteNote),
+      isCloud: s.level === 2, isLocal: s.level !== 2,
+      showHeld: s.level === 2 && !!t.held,
+      forceLabel: s.force ? 'Back to Clean' : 'Show it anyway',
+      toggleForce: () => this.setState({ force: !s.force }),
+      menuOpen: s.menu, toggleMenu: () => this.setState({ menu: !s.menu })
+    };
+  }
+}
+</script>
+</body>
+</html>
