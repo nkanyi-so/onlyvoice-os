@@ -2,11 +2,19 @@
 //!
 //! `Mutex::lock().unwrap()` turns one panic on one thread into a panic on
 //! every later thread that touches the same lock, including the threads
-//! that stop a recording and finish its bookkeeping. Everything guarded
-//! here is either a plain value that is replaced whole (an `Option`, a
-//! flag, an `Instant`) or the SQLite store, which keeps itself consistent
-//! through its own transactions. So after a poisoning the right move is to
-//! take the guard and carry on.
+//! that stop a recording and finish its bookkeeping. What is guarded here:
+//!
+//! - plain values that are replaced whole (an `Option`, a flag, an
+//!   `Instant`): a panic cannot leave one half-written;
+//! - the SQLite store, which keeps itself consistent through its own
+//!   transactions;
+//! - the speech engine. A panic inside a transcription leaves the engine
+//!   in whatever state the engine library left it, and it is used again.
+//!   That is a risk accepted on purpose: the alternative is that no
+//!   recording can be transcribed until the app is restarted, and a failed
+//!   transcription keeps its audio and is retried either way.
+//!
+//! So after a poisoning the right move is to take the guard and carry on.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;

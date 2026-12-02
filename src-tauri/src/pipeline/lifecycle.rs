@@ -30,6 +30,10 @@ pub fn start_recording(app: AppHandle) {
     match Recorder::start(config, factory) {
         Ok((recorder, events)) => {
             let recording_id = recorder.recording_id().to_string();
+            // Claimed before the row exists and released only after the row
+            // is finished, so launch reconciliation never mistakes this
+            // take for one a crash left behind.
+            state.claim(&recording_id);
             let session_dir = state.recordings_dir.join(&recording_id);
             {
                 let store = state.store.lock_safe();
@@ -247,6 +251,7 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
 
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
+        let stopping_id = recorder.recording_id().to_string();
         match recorder.stop() {
             Ok(summary) => {
                 {
@@ -262,12 +267,15 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
                         ov_store::Store::now_ms(),
                     );
                 }
+                state.release(&summary.recording_id);
                 let _ = app.emit(
                     "ov://discarded",
                     serde_json::json!({ "recording_id": summary.recording_id }),
                 );
             }
             Err(e) => {
+                // The row stays `recording`; the next launch picks it up.
+                state.release(&stopping_id);
                 let _ = app.emit("ov://notice", format!("Stop failed ({e}) — audio is on disk"));
             }
         }
@@ -376,9 +384,12 @@ pub fn stop_and_process(app: AppHandle, force_review: bool) {
 
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
+        let stopping_id = recorder.recording_id().to_string();
         let summary = match recorder.stop() {
             Ok(s) => s,
             Err(e) => {
+                // The row stays `recording`; the next launch picks it up.
+                state.release(&stopping_id);
                 let _ = app.emit("ov://notice", format!("Stop failed ({e}) — audio is on disk"));
                 let _ = app.emit("ov://state", "idle");
                 return;
@@ -397,6 +408,9 @@ pub fn stop_and_process(app: AppHandle, force_review: bool) {
             force_review,
             true,
         );
+        // Released only now: until the transcript is stored the row still
+        // looks unfinished to launch reconciliation.
+        state.release(&summary.recording_id);
         let _ = app.emit("ov://state", "idle");
         // Leave the pill up briefly so its final state is readable, then
         // fade — UNLESS it is showing the error state, which stays up until

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use ov_audio::{finalized_sessions, recover_all};
+use ov_audio::{finalized_sessions, recover_all, FinalizedSession};
 use ov_store::{RecordingStatus, Store};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -104,16 +104,20 @@ pub(super) fn finish_or_register(
 ///    capture start failed.
 ///
 /// Both are moved to `recovering`, which the transcription pass picks up.
-/// `is_live` names the take being captured right now, if any; it is asked
-/// per row, after the rows are read, so a take that starts while this runs
-/// is never touched.
+/// `on_disk` is the list of finished sessions, read before any lock is
+/// taken. `in_flight` says whether the running app is itself handling a
+/// recording (a take being captured, stopped or transcribed right now); it
+/// must not take the store or recorder lock, because the caller holds the
+/// store lock for the whole call. Holding it is what makes this safe
+/// against a take that stops meanwhile: a row can only leave `recording`
+/// under the store lock, and a take stays in flight until after that.
 pub(super) fn reconcile_finished_sessions(
     store: &Store,
     account_id: &str,
     recordings_dir: &Path,
-    is_live: impl Fn(&str) -> bool,
+    on_disk: &[FinalizedSession],
+    in_flight: impl Fn(&str) -> bool,
 ) -> usize {
-    let on_disk = finalized_sessions(recordings_dir);
     let mut queued = 0;
 
     // Case 1: rows left at `recording`.
@@ -121,15 +125,19 @@ pub(super) fn reconcile_finished_sessions(
         .recordings_still_marked_recording(account_id)
         .unwrap_or_default()
     {
-        if is_live(&row.id) {
+        if in_flight(&row.id) {
             continue;
         }
         let Some(session) = on_disk.iter().find(|s| s.recording_id == row.id) else {
             // No finished session to transcribe. If the directory exists it
             // is unfinalized and belongs to crash recovery or to a live
-            // writer; leave the row alone. If it is gone, say so in history
-            // instead of showing a recording that never ends.
-            if !recordings_dir.join(&row.id).exists() {
+            // writer; leave the row alone. If it is gone, or finished with
+            // no audio in it, say so in history instead of showing a
+            // recording that never ends.
+            let dir = recordings_dir.join(&row.id);
+            let finished_empty = ov_audio::Manifest::load(&dir)
+                .is_ok_and(|m| m.status == ov_audio::SessionStatus::Finalized);
+            if !dir.exists() || finished_empty {
                 let _ = store.set_recording_status(account_id, &row.id, RecordingStatus::Failed);
             }
             continue;
@@ -151,9 +159,9 @@ pub(super) fn reconcile_finished_sessions(
     }
 
     // Case 2: finished sessions with no row.
-    for session in &on_disk {
+    for session in on_disk {
         if session.account_id != account_id
-            || is_live(&session.recording_id)
+            || in_flight(&session.recording_id)
             || !discard::is_recording_id(&session.recording_id)
             || store.get_recording(account_id, &session.recording_id).is_ok()
         {
@@ -238,13 +246,18 @@ pub fn recover_on_launch(app: AppHandle) {
             }
         }
 
+        // Read the disk before taking any lock: with a long history this is
+        // hundreds of small files, and the store lock is what a new take
+        // needs to register itself.
+        let on_disk = finalized_sessions(&state.recordings_dir);
         let pending = {
             let store = state.store.lock_safe();
             let found = reconcile_finished_sessions(
                 &store,
                 &state.account_id,
                 &state.recordings_dir,
-                |id| state.live_recording_id().as_deref() == Some(id),
+                &on_disk,
+                |id| state.is_in_flight(id),
             );
             if found > 0 {
                 let _ = app.emit(
@@ -260,6 +273,11 @@ pub fn recover_on_launch(app: AppHandle) {
             // Only sessions whose audio still exists can be retried; the rest
             // stay Failed (visible in history) without looping forever.
             if !state.recordings_dir.join(&rec.id).join("session.json").exists() {
+                continue;
+            }
+            // A take the user stopped while this was running is already
+            // being transcribed by its own thread.
+            if state.is_in_flight(&rec.id) {
                 continue;
             }
             process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, false, false);
@@ -375,7 +393,7 @@ mod tests {
             .unwrap();
         assert!(needing(&store, &account).is_empty(), "the hole this closes");
 
-        let queued = reconcile_finished_sessions(&store, &account, &recordings, |_| false);
+        let queued = reconcile_finished_sessions(&store, &account, &recordings, &finalized_sessions(&recordings), |_| false);
 
         assert_eq!(queued, 1);
         assert_eq!(needing(&store, &account), vec![s.recording_id.clone()]);
@@ -392,13 +410,13 @@ mod tests {
         let s = finished_session(&recordings, &account);
         assert!(store.get_recording(&account, &s.recording_id).is_err());
 
-        let queued = reconcile_finished_sessions(&store, &account, &recordings, |_| false);
+        let queued = reconcile_finished_sessions(&store, &account, &recordings, &finalized_sessions(&recordings), |_| false);
 
         assert_eq!(queued, 1);
         assert_eq!(needing(&store, &account), vec![s.recording_id.clone()]);
         // A second launch finds nothing new.
         assert_eq!(
-            reconcile_finished_sessions(&store, &account, &recordings, |_| false),
+            reconcile_finished_sessions(&store, &account, &recordings, &finalized_sessions(&recordings), |_| false),
             0
         );
     }
@@ -421,8 +439,13 @@ mod tests {
             .unwrap();
 
         let live_id = live.recording_id.clone();
-        let queued =
-            reconcile_finished_sessions(&store, &account, &recordings, |id| id == live_id);
+        let queued = reconcile_finished_sessions(
+            &store,
+            &account,
+            &recordings,
+            &finalized_sessions(&recordings),
+            |id| id == live_id,
+        );
 
         assert_eq!(queued, 0);
         assert!(needing(&store, &account).is_empty());
@@ -443,13 +466,39 @@ mod tests {
             .insert_recording("019a8c1e-7b3a-7c2d-9f41-0123456789ab", &account, "dir", 1_000, None)
             .unwrap();
         assert_eq!(
-            reconcile_finished_sessions(&store, &account, &recordings, |_| false),
+            reconcile_finished_sessions(&store, &account, &recordings, &finalized_sessions(&recordings), |_| false),
             0
         );
         let row = store
             .get_recording(&account, "019a8c1e-7b3a-7c2d-9f41-0123456789ab")
             .unwrap();
         assert_eq!(row.status, RecordingStatus::Failed);
+    }
+
+    /// A finished session that holds no audio has nothing to transcribe;
+    /// its row must not stay at `recording` forever.
+    #[test]
+    fn a_finished_session_with_no_audio_is_marked_failed() {
+        let (store, account, _dir, recordings) = setup();
+        let id = "019a8c1e-7b3a-7c2d-9f41-0123456789ac";
+        let dir = recordings.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = ov_audio::Manifest::new(id.into(), account.clone(), 16_000, 1_000);
+        m.status = ov_audio::SessionStatus::Finalized;
+        m.store(&dir).unwrap();
+        store.insert_recording(id, &account, "dir", 1_000, None).unwrap();
+        let queued = reconcile_finished_sessions(
+            &store,
+            &account,
+            &recordings,
+            &finalized_sessions(&recordings),
+            |_| false,
+        );
+        assert_eq!(queued, 0);
+        assert_eq!(
+            store.get_recording(&account, id).unwrap().status,
+            RecordingStatus::Failed
+        );
     }
 
     #[test]

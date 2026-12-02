@@ -30,6 +30,12 @@ pub struct AppState {
     /// use; absence degrades to raw transcripts (DECISIONS #10).
     pub polish: OllamaClient,
     pub recorder: Mutex<Option<Recorder>>,
+    /// Recordings this running app is itself handling: from the moment a
+    /// take starts until its row has been finished after the stop. Launch
+    /// reconciliation leaves these alone. Its own small lock, never held
+    /// while another lock is taken, so it can be read under the store lock
+    /// without creating a lock order with `recorder`.
+    in_flight: Mutex<std::collections::HashSet<String>>,
     /// When the current recording's starting keypress happened.
     pub pressed_at: Mutex<Option<Instant>>,
     /// When the current take began capturing. Differs from `pressed_at`
@@ -127,6 +133,7 @@ impl AppState {
             engine,
             polish: OllamaClient::new(&polish_model, keep_alive_min),
             recorder: Mutex::new(None),
+            in_flight: Mutex::new(std::collections::HashSet::new()),
             pressed_at: Mutex::new(None),
             take_started_at: Mutex::new(None),
             hotkey_down: std::sync::atomic::AtomicBool::new(false),
@@ -142,6 +149,21 @@ impl AppState {
 
     pub fn is_recording(&self) -> bool {
         self.recorder.lock_safe().is_some()
+    }
+
+    /// Mark a recording as being handled by this running app.
+    pub fn claim(&self, recording_id: &str) {
+        self.in_flight.lock_safe().insert(recording_id.to_string());
+    }
+
+    /// The recording's row is finished (or its stop failed): launch
+    /// reconciliation may look at it again.
+    pub fn release(&self, recording_id: &str) {
+        self.in_flight.lock_safe().remove(recording_id);
+    }
+
+    pub fn is_in_flight(&self, recording_id: &str) -> bool {
+        self.in_flight.lock_safe().contains(recording_id)
     }
 
     /// Id of the recording currently being captured, if any.
