@@ -9,6 +9,7 @@
 //! path preserves the session; and no audio byte leaves the machine — this
 //! crate performs no network I/O at all.
 
+mod discard;
 mod pipeline;
 mod state;
 mod ui;
@@ -29,15 +30,36 @@ const HOLD_THRESHOLD_MS: u128 = 600;
 
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    // While-recording controls: Esc discards the take, ⌥⌫
+                    // discards it and starts over, ⌥P pauses or resumes.
+                    // Registered only while a take is live
+                    // (pipeline::sync_recording_controls).
+                    use tauri_plugin_global_shortcut::Code;
+                    if shortcut.key == Code::KeyP {
+                        if event.state() == ShortcutState::Pressed {
+                            pipeline::toggle_pause(app.clone());
+                        }
+                        return;
+                    }
+                    if matches!(shortcut.key, Code::Escape | Code::Backspace) {
+                        if event.state() == ShortcutState::Pressed {
+                            let restart = shortcut.key == Code::Backspace;
+                            pipeline::discard_recording(app.clone(), restart);
+                        }
+                        return;
+                    }
                     let state = app.state::<AppState>();
                     // ⇧⌥Space is the "force review" variant (VERIFY §4).
                     let forced = shortcut
                         .mods
                         .contains(tauri_plugin_global_shortcut::Modifiers::SHIFT);
+                    state.hotkey_down.store(
+                        event.state() == ShortcutState::Pressed,
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
                     match event.state() {
                         ShortcutState::Pressed => {
                             if state.is_recording() {
@@ -82,7 +104,9 @@ pub fn run() {
             ui::ui_dictionary_remove,
             ui::ui_copy,
             ui::ui_review_insert,
-            ui::ui_hud_interactive
+            ui::ui_hud_interactive,
+            ui::ui_discard_recording,
+            ui::ui_recover_discarded
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -118,12 +142,28 @@ pub fn run() {
             // Recover any sessions a crash left behind, then transcribe them.
             pipeline::recover_on_launch(app.handle().clone());
 
+            // Discarded takes are deleted a day after the discard, whether
+            // or not the app is relaunched in between.
+            let purge_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(60 * 60));
+                if purge_handle.try_state::<AppState>().is_none() {
+                    return;
+                }
+                pipeline::purge_expired_discards(&purge_handle);
+            });
+
             // Warm the polish model so the first dictation never pays the
             // cold ~2.5GB load (best-effort; absence degrades to raw).
             let warm_handle = app.handle().clone();
             std::thread::spawn(move || {
                 if let Some(state) = warm_handle.try_state::<AppState>() {
-                    if state.polish.available() && state.polish.warm() {
+                    // Polish switched off means no request at all, warm-up
+                    // included.
+                    if pipeline::polish_enabled(&state)
+                        && state.polish.available()
+                        && state.polish.warm()
+                    {
                         let _ = warm_handle.emit("ov://notice", "Polish model ready");
                     }
                 }
@@ -131,11 +171,20 @@ pub fn run() {
 
             // Tray.
             let start = MenuItemBuilder::with_id("toggle", "Start dictation\t⌥Space").build(app)?;
+            let discard_item =
+                MenuItemBuilder::with_id("discard", "Discard current recording\tEsc").build(app)?;
+            let restart_item =
+                MenuItemBuilder::with_id("restart", "Restart recording\t⌥⌫").build(app)?;
+            let pause_item =
+                MenuItemBuilder::with_id("pause", "Pause / resume recording\t⌥P").build(app)?;
             let history = MenuItemBuilder::with_id("history", "History…").build(app)?;
             let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit OnlyVoice").build(app)?;
             let menu = MenuBuilder::new(app)
                 .item(&start)
+                .item(&pause_item)
+                .item(&discard_item)
+                .item(&restart_item)
                 .separator()
                 .item(&history)
                 .item(&settings)
@@ -154,6 +203,10 @@ pub fn run() {
                             pipeline::start_recording(app.clone());
                         }
                     }
+                    // No-ops when nothing is being recorded.
+                    "pause" => pipeline::toggle_pause(app.clone()),
+                    "discard" => pipeline::discard_recording(app.clone(), false),
+                    "restart" => pipeline::discard_recording(app.clone(), true),
                     "history" | "settings" => {
                         let view = event.id().as_ref().to_string();
                         let _ = app.emit("ov://open-view", view);
@@ -172,6 +225,18 @@ pub fn run() {
                     _ => {}
                 })
                 .build(app)?;
+
+            // Closing the main window hides it. A destroyed window could not
+            // be reopened from the tray's History… / Settings… items.
+            if let Some(main) = app.get_webview_window("main") {
+                let window = main.clone();
+                main.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                });
+            }
 
             app.global_shortcut().register(HOTKEY)?;
             app.global_shortcut().register(FORCE_REVIEW_HOTKEY)?;

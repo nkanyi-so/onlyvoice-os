@@ -1,6 +1,8 @@
 // The HUD pill (design surface 01): a floating capsule shown while recording.
 // States: recording → transcribing → inserting/done, plus the error state
-// ("never says 'failed'. the file exists."). Click-through except in error.
+// ("never says 'failed'. the file exists.") and the discarded state (Esc /
+// ⌥⌫ while recording). Click-through except in error and discarded, which
+// carry a button.
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,7 +10,15 @@ import "./Hud.css";
 
 const BAR_COUNT = 24;
 
-type Phase = "recording" | "transcribing" | "polishing" | "inserted" | "done" | "error" | "idle";
+type Phase =
+  | "recording"
+  | "transcribing"
+  | "polishing"
+  | "inserted"
+  | "done"
+  | "error"
+  | "discarded"
+  | "idle";
 
 export default function Hud() {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -17,6 +27,9 @@ export default function Hud() {
   const [flag, setFlag] = useState<string | null>(null);
   const [faultId, setFaultId] = useState<string | null>(null);
   const [insertedInto, setInsertedInto] = useState<string | null>(null);
+  const [discardedId, setDiscardedId] = useState<string | null>(null);
+  const [paused, setPaused] = useState<boolean>(false);
+  const pausedAtRef = useRef<number>(0);
   const startRef = useRef<number>(0);
   const flagTimer = useRef<number | undefined>(undefined);
 
@@ -29,9 +42,16 @@ export default function Hud() {
         await listen<string>("ov://state", (e) => {
           if (e.payload === "recording") {
             startRef.current = Date.now();
+            // Reset now, or the previous take's time shows until the first tick.
+            setElapsed(0);
+            setPaused(false);
             setFaultId(null);
             setInsertedInto(null);
+            setDiscardedId(null);
             setPhase("recording");
+          } else if (e.payload === "discarded") {
+            setDiscardedId(null);
+            setPhase("discarded");
           } else if (e.payload === "transcribing") {
             setPhase("transcribing");
           } else if (e.payload === "polishing") {
@@ -41,6 +61,24 @@ export default function Hud() {
             // text went to review/clipboard — say "Saved", never lie.
             setPhase((p) => (p === "error" || p === "inserted" ? p : "done"));
           }
+        }),
+      );
+      push(
+        await listen<boolean>("ov://paused", (e) => {
+          if (e.payload) {
+            pausedAtRef.current = Date.now();
+          } else if (pausedAtRef.current) {
+            // Shift the start so the timer counts recorded time only.
+            startRef.current += Date.now() - pausedAtRef.current;
+            pausedAtRef.current = 0;
+          }
+          setPaused(e.payload);
+        }),
+      );
+      push(
+        await listen<{ recording_id: string }>("ov://discarded", (e) => {
+          // Arrives once the take is safely closed on disk; Undo needs it.
+          setDiscardedId(e.payload.recording_id);
         }),
       );
       push(
@@ -76,13 +114,13 @@ export default function Hud() {
   }, []);
 
   useEffect(() => {
-    if (phase !== "recording") return;
+    if (phase !== "recording" || paused) return;
     const t = window.setInterval(
       () => setElapsed((Date.now() - startRef.current) / 1000),
       250,
     );
     return () => window.clearInterval(t);
-  }, [phase]);
+  }, [phase, paused]);
 
   const mm = Math.floor(elapsed / 60);
   const ss = Math.floor(elapsed % 60)
@@ -100,6 +138,14 @@ export default function Hud() {
     }
   };
 
+  const undoDiscard = async () => {
+    if (!discardedId) return;
+    const id = discardedId;
+    setDiscardedId(null);
+    setPhase("transcribing");
+    await invoke("ui_recover_discarded", { id }).catch(() => setPhase("done"));
+  };
+
   if (phase === "idle") return null;
 
   return (
@@ -113,22 +159,35 @@ export default function Hud() {
               Retry now
             </button>
           </>
+        ) : phase === "discarded" ? (
+          <>
+            <span className="dot dot-discarded" />
+            <span className="label">Discarded</span>
+            <button className="retry" onClick={undoDiscard} disabled={!discardedId}>
+              Undo
+            </button>
+          </>
         ) : (
           <>
-            <span className={`dot dot-${phase}`} />
+            <span
+              className={
+                phase === "recording" && paused ? "dot dot-paused" : `dot dot-${phase}`
+              }
+            />
             <div className="wave" aria-hidden>
               {bars.map((v, i) => (
                 <span
                   key={i}
                   style={{ height: `${4 + v * 22}px` }}
-                  className={phase === "recording" ? "" : "wave-quiet"}
+                  className={phase === "recording" && !paused ? "" : "wave-quiet"}
                 />
               ))}
             </div>
             <span className="label">
               {phase === "recording" && (
                 <>
-                  Listening<span className="time">{mm}:{ss}</span>
+                  {paused ? "Paused" : "Listening"}
+                  <span className="time">{mm}:{ss}</span>
                 </>
               )}
               {phase === "transcribing" && "Transcribing"}
@@ -140,7 +199,18 @@ export default function Hud() {
           </>
         )}
       </div>
-      {flag && <div className="flag">{flag}</div>}
+      {flag ? (
+        <div className="flag" role="status">
+          {flag}
+        </div>
+      ) : (
+        phase === "recording" && (
+          <div className="hint">
+            <kbd>⌥P</kbd> {paused ? "resume" : "pause"} · <kbd>esc</kbd> discard ·{" "}
+            <kbd>⌥⌫</kbd> restart
+          </div>
+        )
+      )}
     </div>
   );
 }

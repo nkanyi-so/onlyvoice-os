@@ -16,6 +16,8 @@ type Row = {
   audio_deleted: boolean;
   first_line: string | null;
   engine: string | null;
+  discarded: boolean;
+  discard_expires_at_ms: number | null;
 };
 
 type Detail = {
@@ -38,6 +40,7 @@ type Settings = {
   polish_enabled: string;
   polish_keepalive_min: string;
   polish_model: string;
+  polish_model_running: string;
   ollama_available: boolean;
   hotkey: string;
   account_name: string;
@@ -60,6 +63,7 @@ export default function App() {
   const [view, setView] = useState<"history" | "review" | "settings">("history");
   const [rows, setRows] = useState<Row[]>([]);
   const [search, setSearch] = useState("");
+  const [showDiscarded, setShowDiscarded] = useState<boolean>(false);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [targetName, setTargetName] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -71,13 +75,24 @@ export default function App() {
     noticeTimer.current = window.setTimeout(() => setNotice(null), 4000);
   }, []);
 
+  // Read through a ref so event-driven refreshes keep the current view.
+  const showDiscardedRef = useRef<boolean>(false);
   const refresh = useCallback(async (q?: string) => {
     const r = await invoke<Row[]>("ui_list_recordings", {
       search: q ?? null,
       limit: 200,
+      discarded: showDiscardedRef.current,
     }).catch(() => []);
     setRows(r);
   }, []);
+
+  const recover = useCallback(
+    async (id: string) => {
+      await invoke("ui_recover_discarded", { id }).catch((e) => flash(String(e)));
+      refresh();
+    },
+    [flash, refresh],
+  );
 
   const openDetail = useCallback(async (id: string) => {
     const d = await invoke<Detail>("ui_recording_detail", { id }).catch(() => null);
@@ -118,9 +133,14 @@ export default function App() {
   }, [refresh, openDetail, flash]);
 
   useEffect(() => {
+    if (showDiscardedRef.current !== showDiscarded) {
+      // Never render one view's rows under the other view's layout.
+      showDiscardedRef.current = showDiscarded;
+      setRows([]);
+    }
     const t = window.setTimeout(() => refresh(search), 200);
     return () => window.clearTimeout(t);
-  }, [search, refresh]);
+  }, [search, showDiscarded, refresh]);
 
   return (
     <div className="shell">
@@ -145,7 +165,15 @@ export default function App() {
       </nav>
       {notice && <div className="notice">{notice}</div>}
       {view === "history" && (
-        <History rows={rows} search={search} setSearch={setSearch} open={openDetail} />
+        <History
+          rows={rows}
+          search={search}
+          setSearch={setSearch}
+          open={openDetail}
+          showDiscarded={showDiscarded}
+          setShowDiscarded={setShowDiscarded}
+          recover={recover}
+        />
       )}
       {view === "review" && detail && (
         <Review
@@ -171,13 +199,21 @@ function History({
   search,
   setSearch,
   open,
+  showDiscarded,
+  setShowDiscarded,
+  recover,
 }: {
   rows: Row[];
   search: string;
   setSearch: (s: string) => void;
   open: (id: string) => void;
+  showDiscarded: boolean;
+  setShowDiscarded: (v: boolean) => void;
+  recover: (id: string) => void;
 }) {
   const totalH = rows.reduce((a, r) => a + r.duration_secs, 0) / 3600;
+  const hoursLeft = (r: Row): number =>
+    Math.max(0, Math.ceil(((r.discard_expires_at_ms ?? 0) - Date.now()) / 3_600_000));
   return (
     <main className="content">
       <div className="history-head">
@@ -185,20 +221,58 @@ function History({
         <span className="dim">
           {rows.length} recording{rows.length === 1 ? "" : "s"} · {totalH.toFixed(1)} h
         </span>
+        <button
+          className={showDiscarded ? "choice active" : "choice"}
+          aria-pressed={showDiscarded}
+          onClick={() => setShowDiscarded(!showDiscarded)}
+          title="Takes thrown away while recording"
+        >
+          Discarded
+        </button>
         <input
           className="search"
+          aria-label="Search titles and transcripts"
           placeholder="Search titles and transcripts"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
+      {showDiscarded && (
+        <p className="dim">
+          Takes you threw away with <kbd>esc</kbd> or <kbd>⌥⌫</kbd>. The audio is kept for a
+          day in case it was a slip, then deleted for good.
+        </p>
+      )}
       {rows.length === 0 && (
         <p className="empty">
-          Nothing yet. Hold <kbd>⌥Space</kbd> and speak.
+          {showDiscarded ? (
+            "No discarded takes."
+          ) : (
+            <>
+              Nothing yet. Hold <kbd>⌥Space</kbd> and speak.
+            </>
+          )}
         </p>
       )}
       <ul className="rows">
-        {rows.map((r) => (
+        {showDiscarded &&
+          rows.map((r) => (
+            <li key={r.id}>
+              <div className="row row-discarded">
+                <div className="row-main">
+                  <span className="row-title">Discarded take</span>
+                  <span className="row-first">
+                    {fmtDate(r.started_at_ms)} · {fmtDur(r.duration_secs)} · deleted in{" "}
+                    {hoursLeft(r)} h
+                  </span>
+                </div>
+                <button className="choice" onClick={() => recover(r.id)}>
+                  Recover and transcribe
+                </button>
+              </div>
+            </li>
+          ))}
+        {!showDiscarded && rows.map((r) => (
           <li key={r.id}>
             <button className="row" onClick={() => open(r.id)}>
               <div className="row-main">
@@ -489,6 +563,44 @@ type CorrectionRow = {
   auto_applicable: boolean;
 };
 
+function PolishModelField({
+  current,
+  onSave,
+}: {
+  current: string;
+  onSave: (model: string) => void;
+}) {
+  const [model, setModel] = useState<string>(current);
+  useEffect(() => setModel(current), [current]);
+  const dirty = model.trim() !== "" && model.trim() !== current;
+  return (
+    <form
+      className="model-field"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (dirty) onSave(model.trim());
+      }}
+    >
+      <label htmlFor="polish-model" className="dim">
+        Model (any local Ollama model; applies on next launch)
+      </label>
+      <div className="dict-add model-field-row">
+        <input
+          id="polish-model"
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+        />
+        <button type="submit" disabled={!dirty}>
+          Save
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function SettingsView({ flash }: { flash: (m: string) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [dict, setDict] = useState<string[]>([]);
@@ -599,7 +711,7 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
           A small local model (Ollama, on this Mac) turns raw transcripts into
           clean prose. Idle residency costs memory only — no CPU, no heat.{" "}
           {settings.ollama_available
-            ? `Running · ${settings.polish_model}`
+            ? `Running · ${settings.polish_model_running}`
             : "Ollama is not running — transcripts ship raw"}
         </p>
         <div className="choices">
@@ -616,6 +728,7 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
             </button>
           ))}
         </div>
+        <PolishModelField current={settings.polish_model} onSave={(v) => set("polish_model", v)} />
         <p className="dim" style={{ marginTop: 10 }}>
           Keep the model in memory after use (longer = instant polish all day,
           ~3 GB memory while resident; shorter = memory back sooner, cold
