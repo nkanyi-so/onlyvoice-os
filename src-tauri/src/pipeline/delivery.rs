@@ -62,6 +62,17 @@ fn open_review(app: &AppHandle, recording_id: &str, target: Option<FrontmostApp>
     let state = app.state::<AppState>();
     let target_name = target.as_ref().map(|t| t.name.clone());
     *state.review_target.lock_safe() = target;
+    let duration_secs = state
+        .store
+        .lock_safe()
+        .get_recording(&state.account_id, recording_id)
+        .map(|r| r.duration_secs)
+        .unwrap_or(0.0);
+    // The pill: "Ready to read 5:12".
+    let _ = app.emit(
+        "ov://ready",
+        serde_json::json!({ "duration_secs": duration_secs }),
+    );
     let _ = app.emit(
         "ov://open-review",
         serde_json::json!({ "recording_id": recording_id, "target_name": target_name }),
@@ -298,7 +309,12 @@ pub fn process_session(
             // transcript itself is never rewritten.
             let mut delivery_text = ov_asr::strip_disfluencies(&result.text);
             let mut retry_in_background = false;
-            if polish_enabled(&state) && state.polish.available() {
+            if level == Level::AsSpoken {
+                // Exactly what was said. Clean is still made afterwards, off
+                // the insert path, so it is there in the window.
+                delivery_text = result.text.clone();
+                retry_in_background = true;
+            } else if polish_enabled(&state) && state.polish.available() {
                 let _ = app.emit("ov://state", "polishing");
                 match ov_polish::polish_with_deadline(
                     &state.polish,
@@ -314,7 +330,7 @@ pub fn process_session(
                             let _ = app.emit(
                                 "ov://notice",
                                 format!(
-                                    "Polish held back ({}) — raw transcript used",
+                                    "Clean was set aside ({}). Your words went in as spoken.",
                                     friendly_issues(&outcome.issues)
                                 ),
                             );
@@ -333,17 +349,23 @@ pub fn process_session(
             if level == Level::Rewrite {
                 let _ = app.emit("ov://state", "rewriting");
                 match rewrite_and_store(
+                    app,
                     &state,
+                    recording_id,
                     &transcript_id,
                     &result.text,
                     Some(DELIVERY_REWRITE_DEADLINE_SECS),
                 ) {
                     Attempt::Used(text) => delivery_text = text,
                     Attempt::SetAside(_) => {
-                        let _ = app.emit("ov://notice", "Rewrite set aside — Clean used");
+                        let _ = app.emit(
+                            "ov://notice",
+                            format!("Rewrite set aside — {}", fallback_note(&state)),
+                        );
                     }
                     Attempt::Unavailable(why) => {
-                        let _ = app.emit("ov://notice", format!("{why} — Clean used"));
+                        let _ =
+                            app.emit("ov://notice", format!("{why} — {}", fallback_note(&state)));
                     }
                 }
             }
@@ -454,7 +476,9 @@ const DELIVERY_REWRITE_DEADLINE_SECS: u64 = 15;
 /// with no issues, one it rejected with the reasons (kept for viewing).
 /// No lock is held while the request runs. With no key, nothing is sent.
 pub(crate) fn rewrite_and_store(
+    app: &AppHandle,
     state: &AppState,
+    recording_id: &str,
     transcript_id: &Option<String>,
     raw: &str,
     deadline_secs: Option<u64>,
@@ -470,19 +494,32 @@ pub(crate) fn rewrite_and_store(
             None => client,
         }
     });
-    crate::rewrite::attempt(client.as_ref(), raw, friendly_issues, |outcome, issues| {
-        let Some(tid) = transcript_id else { return };
-        let store = state.store.lock_safe();
-        let _ = store.insert_polish(
-            &state.account_id,
-            tid,
-            outcome.prompt_version,
-            &outcome.model,
-            &outcome.text,
-            issues,
-            Some(outcome.latency_ms),
-        );
-    })
+    let result = crate::rewrite::send_and_store(
+        &state.store,
+        &state.account_id,
+        recording_id,
+        transcript_id.as_deref(),
+        client.as_ref(),
+        raw,
+        friendly_issues,
+        // The take is marked as sent: have the window read it again now,
+        // while the request is still out.
+        || {
+            let _ = app.emit("ov://history-changed", ());
+        },
+    );
+    // And again once it is over, whatever became of it.
+    let _ = app.emit("ov://history-changed", ());
+    result
+}
+
+/// What a take falls back to when its rewrite is not used, for notices.
+pub(crate) fn fallback_note(state: &AppState) -> &'static str {
+    if polish_enabled(state) {
+        "Clean used"
+    } else {
+        "left as spoken"
+    }
 }
 
 /// Visible to ui.rs (ui_repolish) without widening store_polish itself.
@@ -588,9 +625,9 @@ fn polish_in_background(
                 "ov://rewrite",
                 serde_json::json!({ "recording_id": recording_id, "state": "start" }),
             );
-            let result = rewrite_and_store(&state, &transcript_id, &raw, None);
+            let result = rewrite_and_store(&app, &state, &recording_id, &transcript_id, &raw, None);
             if let Attempt::Unavailable(why) = &result {
-                let _ = app.emit("ov://notice", format!("{why} — Clean used"));
+                let _ = app.emit("ov://notice", format!("{why} — {}", fallback_note(&state)));
             }
             let _ = app.emit(
                 "ov://rewrite",

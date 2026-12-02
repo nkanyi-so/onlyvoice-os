@@ -1,0 +1,490 @@
+/* The main window: header, the list of takes, one sheet. */
+.window {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mark {
+  flex: none;
+}
+
+.wordmark {
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.trust {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.trust-local {
+  background: var(--accentbg);
+  color: var(--accent);
+}
+
+.trust-sent {
+  border: 1px solid var(--ink);
+  padding: 6px 11px;
+}
+
+.toplink {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.toplink:hover {
+  opacity: 0.8;
+}
+
+.columns {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 0;
+}
+
+/* The list of takes: search and the day jump on top, the way to discarded
+   takes at the bottom, and only the list between them scrolls. */
+.takes {
+  flex: 1 1 260px;
+  max-width: 300px;
+  min-width: 240px;
+  box-sizing: border-box;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 65px);
+  position: sticky;
+  top: 0;
+}
+
+.takes-top {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 14px 10px;
+}
+
+.takes-search {
+  display: flex;
+  flex-direction: column;
+}
+
+.takes-search input,
+.takes-jump select {
+  height: 38px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.takes-search input::placeholder {
+  color: var(--muted);
+}
+
+.takes-jump {
+  display: flex;
+  flex-direction: column;
+}
+
+.takes-jump {
+  position: relative;
+}
+
+.takes-jump select {
+  height: 32px;
+  font-size: 13px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+}
+
+/* Its own small arrow, in place of the system's control. */
+.takes-jump::after {
+  content: "";
+  position: absolute;
+  right: 13px;
+  top: 12px;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.takes-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 14px 10px;
+  display: flex;
+  flex-direction: column;
+  /* Sticky day headings are placed against this box. */
+  position: relative;
+}
+
+.day-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A day's heading: a rule above it, its name and how many takes, and it
+   stays at the top of the list while that day's takes scroll under it. */
+.day {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 14px 0 4px;
+  padding: 9px 10px 7px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.day-group:first-child .day {
+  margin-top: 0;
+  border-top-color: transparent;
+}
+
+.day-count {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.takes-more {
+  margin: 12px 0 4px;
+  padding: 9px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+}
+
+.take {
+  text-align: left;
+  border: 0;
+  border-radius: 9px;
+  padding: 10px;
+  background: transparent;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.take[aria-current="true"] {
+  background: var(--sel);
+}
+
+.take-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.take-meta {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.takes-empty {
+  padding: 10px;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.takes-foot {
+  flex: none;
+  padding: 8px 14px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.takes-foot button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+/* The sheet. */
+.sheet {
+  flex: 999 1 560px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 36px 48px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.sheet-inner {
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  flex: 1;
+}
+
+.sheet-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sheet-head h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.sheet-meta {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.level {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.level .dial {
+  align-self: flex-start;
+}
+
+.level-note {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+/* The quiet note: something was set aside, or is not there yet. */
+.aside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--muted);
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.aside > span {
+  flex: 1 1 320px;
+}
+
+.words {
+  flex: 1;
+  min-height: 220px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  resize: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 18px;
+  line-height: 1.65;
+  letter-spacing: -0.005em;
+  white-space: pre-wrap;
+}
+
+.words:focus-visible {
+  outline-offset: 8px;
+  border-radius: 4px;
+}
+
+.words-empty {
+  color: var(--muted);
+}
+
+/* "Always make this fix?" One line, right under the words. */
+.fix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+}
+
+.fix > span {
+  flex: 1 1 280px;
+}
+
+.fix s {
+  color: var(--muted);
+}
+
+.sheet-actions {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.act {
+  height: 42px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14.5px;
+}
+
+.act-main {
+  padding: 0 18px;
+  border: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.act-main .keys {
+  font-family: var(--mono);
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.act:disabled {
+  opacity: 0.5;
+}
+
+.change-note {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.more {
+  position: relative;
+}
+
+.more-list {
+  position: absolute;
+  bottom: 48px;
+  left: 0;
+  z-index: 2;
+  min-width: 200px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.more-list button {
+  text-align: left;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.more-list button:hover {
+  background: var(--sel);
+}
+
+.sheet-blank {
+  margin: auto;
+  max-width: 420px;
+  text-align: center;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.sheet-blank kbd {
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  padding: 9px 14px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 13px;
+  max-width: 80vw;
+}

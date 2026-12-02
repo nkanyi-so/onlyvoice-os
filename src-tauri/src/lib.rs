@@ -10,6 +10,7 @@
 //! crate performs no network I/O at all.
 
 mod discard;
+mod demo;
 mod pipeline;
 mod rewrite;
 mod state;
@@ -32,7 +33,7 @@ const HOLD_THRESHOLD_MS: u128 = 600;
 
 fn stop_kind(shifted: bool) -> pipeline::Stop {
     if shifted {
-        pipeline::Stop::Rewrite
+        pipeline::Stop::Shifted
     } else {
         pipeline::Stop::Normal
     }
@@ -85,6 +86,10 @@ pub fn run() {
                             if state.is_recording() && state.press_elapsed_ms() > HOLD_THRESHOLD_MS
                             {
                                 pipeline::stop_and_process(app.clone(), stop_kind(shifted));
+                            } else if state.is_recording() {
+                                // A tap: the take runs on until the hotkey
+                                // is pressed again. The pill says so.
+                                let _ = app.emit("ov://hands-free", ());
                             }
                         }
                     }
@@ -96,6 +101,7 @@ pub fn run() {
             pipeline::cmd_stop,
             pipeline::cmd_status,
             ui::ui_list_recordings,
+            ui::ui_take_times,
             ui::ui_recording_detail,
             ui::ui_save_transcript_edit,
             ui::ui_save_polish_edit,
@@ -110,6 +116,7 @@ pub fn run() {
             ui::ui_retranscribe,
             ui::ui_retry,
             ui::ui_get_settings,
+            ui::ui_learn_from_edit,
             ui::ui_set_setting,
             ui::ui_dictionary,
             ui::ui_dictionary_add,
@@ -129,7 +136,7 @@ pub fn run() {
 
             // Ask for the Accessibility permission up front (one prompt);
             // insertion degrades to clipboard until granted.
-            if !ov_mac::accessibility_trusted() {
+            if !ov_mac::accessibility_trusted() && state::demo_dir().is_none() {
                 ov_mac::prompt_accessibility();
             }
 
@@ -172,11 +179,9 @@ pub fn run() {
                 if let Some(state) = warm_handle.try_state::<AppState>() {
                     // Polish switched off means no request at all, warm-up
                     // included.
-                    if pipeline::polish_enabled(&state)
-                        && state.polish.available()
-                        && state.polish.warm()
-                    {
-                        let _ = warm_handle.emit("ov://notice", "Polish model ready");
+                    // Quietly: nobody needs to be told the model is warm.
+                    if pipeline::polish_enabled(&state) && state.polish.available() {
+                        let _ = state.polish.warm();
                     }
                 }
             });
@@ -250,10 +255,46 @@ pub fn run() {
                 });
             }
 
-            app.global_shortcut().register(HOTKEY)?;
-            app.global_shortcut().register(REWRITE_HOTKEY)?;
+            // Another app (or a second copy of this one) may hold a hotkey.
+            // That must not stop the app from opening: the menu still
+            // records, and settings says what is wrong.
+            let taken: Vec<&str> = [(HOTKEY, "⌥ Space"), (REWRITE_HOTKEY, "⇧ ⌥ Space")]
+                .into_iter()
+                .filter(|(hotkey, _)| app.global_shortcut().register(*hotkey).is_err())
+                .map(|(_, name)| name)
+                .collect();
+            if !taken.is_empty() {
+                let problem = format!(
+                    "{} is in use by another app. Use the menu bar icon to record.",
+                    taken.join(" and ")
+                );
+                if let Some(state) = app.try_state::<AppState>() {
+                    *crate::sync::LockExt::lock_safe(&state.hotkey_problem) = Some(problem);
+                }
+            }
+            demo::snapshot_then_quit_if_asked(app.handle());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running OnlyVoice");
+        .build(tauri::generate_context!())
+        .expect("error while running OnlyVoice")
+        .run(|app, event| {
+            // Opening the app again while it runs (Finder, Spotlight, `open`)
+            // shows the window. The menu bar icon is the usual way in, but
+            // on a full menu bar macOS hides it behind the notch, and then
+            // there would be no way to reach the window at all.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                if let Some(w) = app.get_webview_window("main") {
+                    // Only a hidden window is sent to the list of takes; one
+                    // already showing (settings, say) is left as it is.
+                    if !w.is_visible().unwrap_or(false) {
+                        let _ = app.emit("ov://open-view", "history");
+                    }
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

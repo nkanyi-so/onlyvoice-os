@@ -19,9 +19,10 @@ use crate::sync::LockExt;
 
 // ── recording lifecycle ────────────────────────────────────────────────────
 
-/// Start a take. `rewrite` says whether this one take was asked to be a
-/// Rewrite (⇧ with the hotkey); every other way of starting passes false.
-pub fn start_recording(app: AppHandle, rewrite: bool) {
+/// Start a take. `shifted` says whether ⇧ was held with the hotkey, which
+/// asks for the other level for this one take; every other way of starting
+/// passes false.
+pub fn start_recording(app: AppHandle, shifted: bool) {
     let state = app.state::<AppState>();
     let mut slot = state.recorder.lock_safe();
     if slot.is_some() {
@@ -52,18 +53,19 @@ pub fn start_recording(app: AppHandle, rewrite: bool) {
             *state.take_started_at.lock_safe() = Some(Instant::now());
             *state.paused_since.lock_safe() = None;
             *state.discard_armed_at.lock_safe() = None;
+            // Set on every start, and before the take can be stopped, so an
+            // earlier ⇧ can never carry over.
+            state.take_rewrite.begin(shifted);
             *slot = Some(recorder);
             drop(slot);
             sync_recording_controls(&app);
             state
                 .hud_fault
                 .store(false, std::sync::atomic::Ordering::SeqCst);
-            // Set on every start, so an earlier ⇧ can never carry over.
-            state.take_rewrite.begin(rewrite);
             let _ = app.emit("ov://state", "recording");
-            // The pill says, while recording, that this take's text will
-            // leave the Mac.
-            let _ = app.emit("ov://take-level", if rewrite { "rewrite" } else { "clean" });
+            // The pill shows the level while recording. For a Rewrite it
+            // also says that this take's text will leave the Mac.
+            let _ = app.emit("ov://take-level", take_level(&state, shifted).as_str());
             hud_show(&app);
 
             // Forward recorder events to the UI (levels throttled).
@@ -401,13 +403,31 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
     Ok(())
 }
 
+/// The level a take comes out at, from the owner's settings and ⇧.
+fn take_level(state: &AppState, shifted: bool) -> Level {
+    // Known to have no key: the take cannot be a Rewrite, so the pill must
+    // not say it will be. Not yet known is left alone; the Keychain is
+    // never read on the way into a recording.
+    let no_key = state.rewrite_key.known_present() == Some(false);
+    let store = state.store.lock_safe();
+    let level = crate::rewrite::level_for_take(
+        crate::rewrite::default_level(&store, &state.account_id),
+        shifted,
+        !no_key && crate::rewrite::rewrite_enabled(&store, &state.account_id),
+    );
+    crate::rewrite::without_clean_if_off(
+        level,
+        crate::rewrite::clean_enabled(&store, &state.account_id),
+    )
+}
+
 /// Why a take is being stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     /// The user stopped it.
     Normal,
-    /// The user stopped it with ⇧ held: this take is a Rewrite.
-    Rewrite,
+    /// The user stopped it with ⇧ held: the other level for this take.
+    Shifted,
     /// The recorder gave up (microphone gone, disk write failed). The text
     /// goes to the window, never straight into another app.
     Fault,
@@ -415,14 +435,10 @@ pub enum Stop {
 
 pub fn stop_and_process(app: AppHandle, how: Stop) {
     let state = app.state::<AppState>();
-    // ⇧ at the start or at the stop makes this one take a Rewrite. The flag
-    // is cleared here so it never carries into the next take.
-    let started_as_rewrite = state.take_rewrite.finish();
-    let level = if how == Stop::Rewrite || started_as_rewrite {
-        Level::Rewrite
-    } else {
-        Level::Clean
-    };
+    // ⇧ at the start or at the stop asks for the other level for this one
+    // take. The flag is cleared here so it never carries into the next.
+    let shifted = state.take_rewrite.finish() || how == Stop::Shifted;
+    let level = take_level(&state, shifted);
     let force_review = how == Stop::Fault;
     let Some(recorder) = state.recorder.lock_safe().take() else {
         return;

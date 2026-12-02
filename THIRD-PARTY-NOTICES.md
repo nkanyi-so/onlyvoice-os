@@ -34,3 +34,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Geist and Geist Mono
+
+The typefaces of the window and the pill, bundled with the app through the
+`@fontsource-variable/geist` and `@fontsource-variable/geist-mono` npm
+packages. Nothing is fetched at run time.
+
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font).
+Licensed under the SIL Open Font License, Version 1.1:
+https://openfontlicense.org

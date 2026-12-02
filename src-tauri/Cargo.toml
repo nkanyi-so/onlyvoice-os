@@ -24,6 +24,10 @@ ov-asr = { path = "../crates/ov-asr" }
 ov-store = { path = "../crates/ov-store" }
 ov-mac = { path = "../crates/ov-mac" }
 ov-polish = { path = "../crates/ov-polish" }
+# Demo mode only (src/demo.rs): the app pictures its own window. Both are
+# already in the tree through Tauri.
+objc2 = "0.6"
+block2 = "0.6"
 
 
 [dev-dependencies]
