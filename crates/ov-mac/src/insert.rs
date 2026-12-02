@@ -29,13 +29,23 @@ pub enum InsertMethod {
     UnicodeTyping,
 }
 
+/// What state the clipboard is in after an insert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardAfter {
+    /// It holds what it held before (or was never touched).
+    Restored,
+    /// Something else changed it while the paste settled, so it was left
+    /// alone: it holds that newer copy.
+    LeftAlone,
+    /// Putting the old contents back failed. The dictation is not on it,
+    /// but neither is what the user had. The caller should say so.
+    RestoreFailed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InsertOutcome {
     pub method: InsertMethod,
-    /// True when the clipboard holds what it held before the insert. False
-    /// when something else changed the clipboard while the paste settled,
-    /// in which case it was left alone.
-    pub clipboard_restored: bool,
+    pub clipboard: ClipboardAfter,
 }
 
 const V_KEYCODE: u16 = 9; // kVK_ANSI_V — only used with Cmd for paste
@@ -62,9 +72,10 @@ pub struct ClipboardItem {
 pub trait Clipboard {
     /// Everything on the clipboard, in order.
     fn snapshot(&self) -> Vec<ClipboardItem>;
-    /// Replace the clipboard with `items` (empty clears it). False when the
-    /// system refused the write.
-    fn replace(&self, items: &[ClipboardItem]) -> bool;
+    /// Replace the clipboard with `items` (empty clears it). Returns the
+    /// change count this write produced, or `None` when the system refused
+    /// the write (the clipboard is then empty).
+    fn replace(&self, items: &[ClipboardItem]) -> Option<i64>;
     /// A counter that moves every time anyone changes the clipboard.
     fn change_count(&self) -> i64;
 }
@@ -80,7 +91,12 @@ pub fn dictation_item(text: &str) -> ClipboardItem {
 }
 
 /// Put `text` on the clipboard, run `paste`, wait, then put back what was
-/// there. Returns whether the old contents are back.
+/// there.
+///
+/// What "what was there" means: every item, and every type of each item
+/// that hands over its bytes when asked. Reading them makes an app that
+/// provides a type lazily render it now, and copies the whole clipboard
+/// into memory, so a very large copy makes the insert slower.
 ///
 /// - A failed paste restores at once, so the dictation never lingers.
 /// - If the clipboard changed while the paste settled (the user copied
@@ -91,21 +107,31 @@ pub fn paste_then_restore(
     text: &str,
     paste: impl FnOnce() -> Result<()>,
     settle: impl FnOnce(),
-) -> Result<bool> {
+) -> Result<ClipboardAfter> {
     let saved = clipboard.snapshot();
-    if !clipboard.replace(&[dictation_item(text)]) {
-        return Err(MacError::Insert("could not write to the clipboard".into()));
-    }
-    let ours = clipboard.change_count();
-    if let Err(e) = paste() {
+    // `ours` is the change count of our own write, taken from the write
+    // itself: reading it afterwards would mistake a copy made in between
+    // for ours and later overwrite it.
+    let Some(ours) = clipboard.replace(&[dictation_item(text)]) else {
+        // The refused write emptied the clipboard; put it back and do not
+        // paste (that would paste whatever is there instead).
         clipboard.replace(&saved);
+        return Err(MacError::Insert("could not write to the clipboard".into()));
+    };
+    if let Err(e) = paste() {
+        if clipboard.change_count() == ours {
+            clipboard.replace(&saved);
+        }
         return Err(e);
     }
     settle();
     if clipboard.change_count() != ours {
-        return Ok(false);
+        return Ok(ClipboardAfter::LeftAlone);
     }
-    Ok(clipboard.replace(&saved))
+    Ok(match clipboard.replace(&saved) {
+        Some(_) => ClipboardAfter::Restored,
+        None => ClipboardAfter::RestoreFailed,
+    })
 }
 
 /// Split text for typing: at most `max_units` UTF-16 units per piece, and
@@ -161,11 +187,13 @@ impl Clipboard for SystemClipboard {
             .collect()
     }
 
-    fn replace(&self, items: &[ClipboardItem]) -> bool {
+    fn replace(&self, items: &[ClipboardItem]) -> Option<i64> {
         let pb = &self.0;
-        pb.clearContents();
+        // clearContents takes ownership of the pasteboard and returns the
+        // new change count; writing our own items does not move it again.
+        let count = pb.clearContents() as i64;
         if items.is_empty() {
-            return true;
+            return Some(count);
         }
         let objects: Vec<_> = items
             .iter()
@@ -178,6 +206,7 @@ impl Clipboard for SystemClipboard {
             })
             .collect();
         pb.writeObjects(&NSArray::from_retained_slice(&objects))
+            .then_some(count)
     }
 
     fn change_count(&self) -> i64 {
@@ -204,13 +233,13 @@ pub fn insert_text(text: &str, method: InsertMethod) -> Result<InsertOutcome> {
     }
     match method {
         InsertMethod::PasteRestore => {
-            let restored =
+            let clipboard =
                 paste_then_restore(&SystemClipboard::general(), text, synthesize_cmd_v, || {
-                sleep(PASTE_SETTLE)
-            })?;
+                    sleep(PASTE_SETTLE)
+                })?;
             Ok(InsertOutcome {
                 method: InsertMethod::PasteRestore,
-                clipboard_restored: restored,
+                clipboard,
             })
         }
         InsertMethod::UnicodeTyping => type_unicode(text),
@@ -249,7 +278,7 @@ fn type_unicode(text: &str) -> Result<InsertOutcome> {
     }
     Ok(InsertOutcome {
         method: InsertMethod::UnicodeTyping,
-        clipboard_restored: true, // clipboard untouched
+        clipboard: ClipboardAfter::Restored, // never touched
     })
 }
 
@@ -263,7 +292,20 @@ mod tests {
     struct FakeClipboard {
         items: RefCell<Vec<ClipboardItem>>,
         changes: Cell<i64>,
-        refuse_writes: Cell<bool>,
+        refuse_writes: Cell<Refuse>,
+        /// Runs once, right after the next write lands.
+        #[allow(clippy::type_complexity)]
+        after_write: Cell<Option<Box<dyn FnOnce(&FakeClipboard)>>>,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    enum Refuse {
+        #[default]
+        Never,
+        /// Refuse the next write, accept the ones after it.
+        NextOnly,
+        /// Accept the next write, refuse the one after it.
+        AfterNext,
     }
 
     impl FakeClipboard {
@@ -283,13 +325,31 @@ mod tests {
         fn snapshot(&self) -> Vec<ClipboardItem> {
             self.items.borrow().clone()
         }
-        fn replace(&self, items: &[ClipboardItem]) -> bool {
-            if self.refuse_writes.get() {
-                return false;
+        fn replace(&self, items: &[ClipboardItem]) -> Option<i64> {
+            // Like the real one: a write clears first, so a refused write
+            // leaves the clipboard empty.
+            self.changes.set(self.changes.get() + 1);
+            let count = self.changes.get();
+            let refused = match self.refuse_writes.get() {
+                Refuse::Never => false,
+                Refuse::NextOnly => {
+                    self.refuse_writes.set(Refuse::Never);
+                    true
+                }
+                Refuse::AfterNext => {
+                    self.refuse_writes.set(Refuse::NextOnly);
+                    false
+                }
+            };
+            if refused {
+                self.items.borrow_mut().clear();
+                return None;
             }
             *self.items.borrow_mut() = items.to_vec();
-            self.changes.set(self.changes.get() + 1);
-            true
+            if let Some(hook) = self.after_write.take() {
+                hook(self);
+            }
+            Some(count)
         }
         fn change_count(&self) -> i64 {
             self.changes.get()
@@ -323,8 +383,8 @@ mod tests {
     fn every_item_and_type_is_restored_byte_for_byte() {
         let before = rich_clipboard();
         let clipboard = FakeClipboard::holding(before.clone());
-        let restored = paste_then_restore(&clipboard, "dictated", || Ok(()), || {}).unwrap();
-        assert!(restored);
+        let after = paste_then_restore(&clipboard, "dictated", || Ok(()), || {}).unwrap();
+        assert_eq!(after, ClipboardAfter::Restored);
         assert_eq!(clipboard.snapshot(), before);
     }
 
@@ -352,7 +412,8 @@ mod tests {
     #[test]
     fn an_empty_clipboard_is_empty_again_afterwards() {
         let clipboard = FakeClipboard::default();
-        assert!(paste_then_restore(&clipboard, "dictated", || Ok(()), || {}).unwrap());
+        let after = paste_then_restore(&clipboard, "dictated", || Ok(()), || {}).unwrap();
+        assert_eq!(after, ClipboardAfter::Restored);
         assert!(clipboard.snapshot().is_empty(), "the dictation must not linger");
     }
 
@@ -375,22 +436,47 @@ mod tests {
     #[test]
     fn a_copy_made_while_the_paste_settles_is_not_overwritten() {
         let clipboard = FakeClipboard::holding(rich_clipboard());
-        let restored = paste_then_restore(
+        let after = paste_then_restore(
             &clipboard,
             "dictated",
             || Ok(()),
             || clipboard.outside_copy("copied by the user meanwhile"),
         )
         .unwrap();
-        assert!(!restored);
+        assert_eq!(after, ClipboardAfter::LeftAlone);
         assert_eq!(clipboard.snapshot(), vec![text_item("copied by the user meanwhile")]);
+    }
+
+    /// The narrow case: another app copies in the instant after our write
+    /// lands and before the paste. Its copy must survive too.
+    #[test]
+    fn a_copy_made_right_after_our_write_is_not_mistaken_for_ours() {
+        let clipboard = FakeClipboard::holding(rich_clipboard());
+        clipboard
+            .after_write
+            .set(Some(Box::new(|c: &FakeClipboard| c.outside_copy("squeezed in"))));
+        let after = paste_then_restore(&clipboard, "dictated", || Ok(()), || {}).unwrap();
+        assert_eq!(after, ClipboardAfter::LeftAlone);
+        assert_eq!(clipboard.snapshot(), vec![text_item("squeezed in")]);
+    }
+
+    #[test]
+    fn a_restore_the_system_refuses_is_reported_and_the_dictation_is_gone() {
+        let clipboard = FakeClipboard::holding(rich_clipboard());
+        // The dictation write is accepted; the restore is refused.
+        clipboard.refuse_writes.set(Refuse::AfterNext);
+        let after = paste_then_restore(&clipboard, "dictated", || Ok(()), || {}).unwrap();
+        assert_eq!(after, ClipboardAfter::RestoreFailed);
+        assert!(clipboard.snapshot().is_empty(), "the dictation must not linger");
     }
 
     #[test]
     fn a_clipboard_that_refuses_the_write_never_pastes() {
         let before = rich_clipboard();
         let clipboard = FakeClipboard::holding(before.clone());
-        clipboard.refuse_writes.set(true);
+        // The dictation write is refused (which empties the clipboard, as
+        // the real one does); the put-back that follows is accepted.
+        clipboard.refuse_writes.set(Refuse::NextOnly);
         let pasted = Cell::new(false);
         let result = paste_then_restore(
             &clipboard,
@@ -412,11 +498,16 @@ mod tests {
     fn a_real_pasteboard_round_trips_every_item_and_type() {
         let clipboard = SystemClipboard(NSPasteboard::pasteboardWithUniqueName());
         let before = rich_clipboard();
-        assert!(clipboard.replace(&before));
+        let written_at = clipboard.replace(&before).expect("the write is accepted");
+        assert_eq!(
+            clipboard.change_count(),
+            written_at,
+            "the count a write returns must be the count the pasteboard then reports"
+        );
         assert_eq!(clipboard.snapshot(), before);
 
         let seen = RefCell::new(Vec::new());
-        let restored = paste_then_restore(
+        let after = paste_then_restore(
             &clipboard,
             "dictated",
             || {
@@ -426,7 +517,7 @@ mod tests {
             || {},
         )
         .unwrap();
-        assert!(restored);
+        assert_eq!(after, ClipboardAfter::Restored);
         assert_eq!(seen.into_inner(), vec![dictation_item("dictated")]);
         assert_eq!(clipboard.snapshot(), before);
         clipboard.0.clearContents();

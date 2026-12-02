@@ -328,6 +328,12 @@ pub fn process_session(
                         }
                     }) {
                         Ok(outcome) => {
+                            if outcome.clipboard == ov_mac::ClipboardAfter::RestoreFailed {
+                                let _ = app.emit(
+                                    "ov://notice",
+                                    "Inserted, but your clipboard could not be put back — it is empty now",
+                                );
+                            }
                             let _ = app.emit(
                                 "ov://inserted",
                                 serde_json::json!({
