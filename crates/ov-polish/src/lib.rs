@@ -64,16 +64,23 @@ pub fn polish_with_deadline(
         ));
     }
     let user = prompts::build_polish_message(&instruction, raw);
-    let text = client.generate_fewshot(
+    let generated = client.generate_fewshot(
         prompts::SYSTEM_PROMPT,
-        (prompts::FEWSHOT_USER, prompts::FEWSHOT_ASSISTANT),
+        prompts::FEWSHOT,
         &user,
         timeout_secs,
     )?;
-    if text.trim().is_empty() {
+    if generated.text.trim().is_empty() {
         return Err(PolishError::Empty);
     }
-    let issues = vet_polish(raw, &text);
+    let text = gate::normalize_list_markers(&generated.text);
+    let mut issues = vet_polish(raw, &text);
+    // The gate cannot tell a finished list from one cut off mid-item (items
+    // end without punctuation), so the model's own "stopped at the output
+    // cap" signal decides.
+    if generated.hit_length_cap && !issues.contains(&PolishIssue::TruncatedMidSentence) {
+        issues.push(PolishIssue::TruncatedMidSentence);
+    }
     Ok(PolishOutcome {
         text,
         prompt_version: POLISH_PROMPT_VERSION,
