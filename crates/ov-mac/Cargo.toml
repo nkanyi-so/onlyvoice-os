@@ -18,3 +18,5 @@ objc2-app-kit = { version = "0.3", features = [
 block2 = "0.6"
 core-graphics = "0.24"
 core-foundation = "0.10"
+# The Keychain, for the Rewrite API key only.
+security-framework = "3"

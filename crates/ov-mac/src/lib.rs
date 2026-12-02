@@ -11,6 +11,7 @@
 
 pub mod frontmost;
 pub mod insert;
+pub mod keychain;
 pub mod permissions;
 pub mod sleep;
 
@@ -19,6 +20,7 @@ pub use insert::{
     insert_text, paste_then_restore, set_clipboard, typing_chunks, Clipboard, ClipboardAfter,
     ClipboardItem, InsertMethod, InsertOutcome,
 };
+pub use keychain::{Keychain, MemorySecrets, SecretStore};
 pub use permissions::{accessibility_trusted, prompt_accessibility, secure_input_active};
 pub use sleep::SleepObserver;
 
@@ -30,6 +32,10 @@ pub enum MacError {
     SecureInput,
     #[error("accessibility permission not granted")]
     NotTrusted,
+    /// The Keychain refused or failed; the number is the OSStatus. The
+    /// secret itself is never part of an error.
+    #[error("the Keychain returned error {0}")]
+    Keychain(i32),
 }
 
 pub type Result<T> = std::result::Result<T, MacError>;
