@@ -19,7 +19,9 @@ pub mod rewrite;
 pub use client::OllamaClient;
 pub use gate::{bigram_fidelity, vet_polish, PolishIssue};
 pub use prompts::{Action, POLISH_PROMPT_VERSION};
-pub use rewrite::{rewrite, AnthropicClient, RewriteOutcome, DEFAULT_REWRITE_MODEL, REWRITE_PROMPT_VERSION};
+pub use rewrite::{
+    rewrite, AnthropicClient, RewriteOutcome, DEFAULT_REWRITE_MODEL, REWRITE_PROMPT_VERSION,
+};
 
 #[derive(thiserror::Error, Debug)]
 pub enum PolishError {

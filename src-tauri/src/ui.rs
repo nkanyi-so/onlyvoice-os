@@ -145,7 +145,10 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
             .map(|p| p.edited_text.clone().unwrap_or_else(|| p.text.clone())),
         polish_model: polish.as_ref().map(|p| p.model.clone()),
         polish_latency_ms: polish.as_ref().and_then(|p| p.latency_ms),
-        polish_issues: polish.as_ref().and_then(|p| p.gate_issues.clone()).filter(|s| !s.is_empty()),
+        polish_issues: polish
+            .as_ref()
+            .and_then(|p| p.gate_issues.clone())
+            .filter(|s| !s.is_empty()),
     })
 }
 
@@ -164,7 +167,11 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let t = ts.last().ok_or("no transcript yet")?;
         let dict = store.dictionary(&state.account_id).unwrap_or_default();
-        (t.id.clone(), t.edited_text.clone().unwrap_or_else(|| t.text.clone()), dict)
+        (
+            t.id.clone(),
+            t.edited_text.clone().unwrap_or_else(|| t.text.clone()),
+            dict,
+        )
     };
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -281,7 +288,8 @@ pub fn ui_learn_from_history(app: AppHandle) -> Result<(usize, usize), String> {
 #[tauri::command(async)]
 pub fn ui_run_action(app: AppHandle, id: String, action: String) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let act = ov_polish::Action::parse(&action).ok_or_else(|| format!("unknown action {action}"))?;
+    let act =
+        ov_polish::Action::parse(&action).ok_or_else(|| format!("unknown action {action}"))?;
     let (transcript_id, text) = {
         let store = state.store.lock_safe();
         let ts = store
@@ -406,7 +414,11 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
             return Err("audio was deleted by retention — cannot re-transcribe".into());
         }
         store
-            .set_recording_status(&state.account_id, &id, ov_store::RecordingStatus::Transcribing)
+            .set_recording_status(
+                &state.account_id,
+                &id,
+                ov_store::RecordingStatus::Transcribing,
+            )
             .map_err(|e| e.to_string())?;
         // Transcribing a discarded take is a decision to keep it.
         let _ = crate::discard::unmark(&store, &state.account_id, &id);
@@ -422,7 +434,15 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
     }
     let handle = app.clone();
     std::thread::spawn(move || {
-        pipeline::process_session(&handle, &rec.id, rec.duration_secs, None, rec.faulted, false, false);
+        pipeline::process_session(
+            &handle,
+            &rec.id,
+            rec.duration_secs,
+            None,
+            rec.faulted,
+            false,
+            false,
+        );
         let _ = handle.emit("ov://history-changed", ());
         if hud {
             let state = handle.state::<AppState>();
@@ -513,7 +533,9 @@ pub fn validate_setting(key: &str, value: &str) -> Result<String, String> {
             // ollama.com — transcript text would leave this Mac.
             let tag = value.rsplit_once(':').map(|(_, tag)| tag).unwrap_or("");
             if tag.to_ascii_lowercase().contains("cloud") {
-                return Err("cloud-hosted models are not allowed — polish stays on this Mac".into());
+                return Err(
+                    "cloud-hosted models are not allowed — polish stays on this Mac".into(),
+                );
             }
             Ok(value.to_string())
         }
@@ -527,13 +549,29 @@ mod setting_tests {
 
     #[test]
     fn well_formed_values_are_accepted_and_normalized() {
-        assert_eq!(validate_setting("insert_threshold_secs", " 45 ").unwrap(), "45");
+        assert_eq!(
+            validate_setting("insert_threshold_secs", " 45 ").unwrap(),
+            "45"
+        );
         assert_eq!(validate_setting("insert_threshold_secs", "0").unwrap(), "0");
-        assert_eq!(validate_setting("audio_retention_days", "365").unwrap(), "365");
-        assert_eq!(validate_setting("polish_enabled", "false").unwrap(), "false");
-        assert_eq!(validate_setting("polish_keepalive_min", "60").unwrap(), "60");
+        assert_eq!(
+            validate_setting("audio_retention_days", "365").unwrap(),
+            "365"
+        );
+        assert_eq!(
+            validate_setting("polish_enabled", "false").unwrap(),
+            "false"
+        );
+        assert_eq!(
+            validate_setting("polish_keepalive_min", "60").unwrap(),
+            "60"
+        );
         assert!(validate_setting("asr_engine", "whisper-large-v3-turbo-q5").is_ok());
-        for model in ["qwen3:4b-instruct", "gemma3:12b", "hf.co/org/model-GGUF:Q4_K_M"] {
+        for model in [
+            "qwen3:4b-instruct",
+            "gemma3:12b",
+            "hf.co/org/model-GGUF:Q4_K_M",
+        ] {
             assert_eq!(validate_setting("polish_model", model).unwrap(), model);
         }
     }
@@ -541,7 +579,10 @@ mod setting_tests {
     #[test]
     fn values_that_would_break_routing_are_rejected() {
         for bad in ["NaN", "inf", "-1", "45.5", "", "always"] {
-            assert!(validate_setting("insert_threshold_secs", bad).is_err(), "{bad}");
+            assert!(
+                validate_setting("insert_threshold_secs", bad).is_err(),
+                "{bad}"
+            );
         }
         assert!(validate_setting("polish_keepalive_min", "0").is_err());
         assert!(validate_setting("polish_enabled", "yes").is_err());
@@ -592,7 +633,9 @@ pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), 
 pub fn ui_dictionary(app: AppHandle) -> Result<Vec<String>, String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
-    store.dictionary(&state.account_id).map_err(|e| e.to_string())
+    store
+        .dictionary(&state.account_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

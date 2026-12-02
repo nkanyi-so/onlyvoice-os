@@ -166,7 +166,10 @@ pub fn process_session(
     let corrections: Vec<ov_asr::MinedRule> = {
         let store = state.store.lock_safe();
         store
-            .list_corrections(&state.account_id, Some(ov_store::CorrectionStatus::Approved))
+            .list_corrections(
+                &state.account_id,
+                Some(ov_store::CorrectionStatus::Approved),
+            )
             .unwrap_or_default()
             .into_iter()
             .map(|c| ov_asr::MinedRule {
@@ -193,7 +196,9 @@ pub fn process_session(
             &result
                 .segments
                 .iter()
-                .map(|s| serde_json::json!({"start_s": s.start_s, "end_s": s.end_s, "text": s.text}))
+                .map(
+                    |s| serde_json::json!({"start_s": s.start_s, "end_s": s.end_s, "text": s.text}),
+                )
                 .collect::<Vec<_>>(),
         )
         .ok();
@@ -206,7 +211,12 @@ pub fn process_session(
                 segments.as_deref(),
             )
             .ok();
-        let title: String = result.text.split_whitespace().take(7).collect::<Vec<_>>().join(" ");
+        let title: String = result
+            .text
+            .split_whitespace()
+            .take(7)
+            .collect::<Vec<_>>()
+            .join(" ");
         if !title.is_empty() {
             let _ = store.set_recording_title(&state.account_id, recording_id, &title);
         }
@@ -270,7 +280,13 @@ pub fn process_session(
             if let Some((Route::Review, _)) = route {
                 open_review(app, recording_id, target);
             }
-            polish_in_background(app, recording_id, transcript_id, result.text.clone(), dictionary);
+            polish_in_background(
+                app,
+                recording_id,
+                transcript_id,
+                result.text.clone(),
+                dictionary,
+            );
         }
         Some((route, now_front)) => {
             // Insert/Clipboard: one short-deadline polish attempt inline.
@@ -389,7 +405,10 @@ pub fn process_session(
 /// it failed, the recording stays `Failed` with no transcript: its audio is
 /// kept and the next launch transcribes it again. The text is still
 /// delivered now, because the speaker is waiting for it.
-pub(super) fn status_after_transcription(transcript_stored: bool, chunk_gaps: u32) -> RecordingStatus {
+pub(super) fn status_after_transcription(
+    transcript_stored: bool,
+    chunk_gaps: u32,
+) -> RecordingStatus {
     if transcript_stored && chunk_gaps == 0 {
         RecordingStatus::Done
     } else {
@@ -527,7 +546,6 @@ fn run_title(app: &AppHandle, recording_id: &str, text: &str) {
     }
 }
 
-
 pub(crate) fn polish_enabled(state: &AppState) -> bool {
     state
         .store
@@ -589,7 +607,10 @@ mod status_tests {
     #[test]
     fn done_needs_a_stored_transcript_and_whole_audio() {
         assert_eq!(status_after_transcription(true, 0), RecordingStatus::Done);
-        assert_eq!(status_after_transcription(false, 0), RecordingStatus::Failed);
+        assert_eq!(
+            status_after_transcription(false, 0),
+            RecordingStatus::Failed
+        );
         assert_eq!(status_after_transcription(true, 2), RecordingStatus::Failed);
     }
 
@@ -600,9 +621,18 @@ mod status_tests {
     fn a_recording_whose_transcript_was_not_stored_keeps_its_audio_and_is_retried() {
         let store = Store::open_in_memory().unwrap();
         let account = store.ensure_default_account().unwrap().id;
-        store.insert_recording("rec", &account, "dir", 1_000, None).unwrap();
         store
-            .finish_recording(&account, "rec", 2_000, 5.0, false, RecordingStatus::Transcribing)
+            .insert_recording("rec", &account, "dir", 1_000, None)
+            .unwrap();
+        store
+            .finish_recording(
+                &account,
+                "rec",
+                2_000,
+                5.0,
+                false,
+                RecordingStatus::Transcribing,
+            )
             .unwrap();
         // The transcript insert failed, so no row exists.
         store
@@ -630,45 +660,75 @@ mod route_tests {
 
     #[test]
     fn short_clean_dictation_inserts() {
-        assert_eq!(decide_route(0, false, false, false, 8.0, 45.0, false), Route::Insert);
+        assert_eq!(
+            decide_route(0, false, false, false, 8.0, 45.0, false),
+            Route::Insert
+        );
     }
 
     #[test]
     fn long_recordings_review() {
-        assert_eq!(decide_route(0, false, false, false, 46.0, 45.0, false), Route::Review);
+        assert_eq!(
+            decide_route(0, false, false, false, 46.0, 45.0, false),
+            Route::Review
+        );
     }
 
     #[test]
     fn threshold_boundary_inserts() {
-        assert_eq!(decide_route(0, false, false, false, 45.0, 45.0, false), Route::Insert);
+        assert_eq!(
+            decide_route(0, false, false, false, 45.0, 45.0, false),
+            Route::Insert
+        );
     }
 
     #[test]
     fn suspect_text_never_auto_inserts() {
         // DECISIONS #11: flagged, faulted, or gapped transcripts get eyes.
-        assert_eq!(decide_route(0, false, true, false, 5.0, 45.0, false), Route::Review);
-        assert_eq!(decide_route(0, true, false, false, 5.0, 45.0, false), Route::Review);
-        assert_eq!(decide_route(1, false, false, false, 5.0, 45.0, false), Route::Review);
+        assert_eq!(
+            decide_route(0, false, true, false, 5.0, 45.0, false),
+            Route::Review
+        );
+        assert_eq!(
+            decide_route(0, true, false, false, 5.0, 45.0, false),
+            Route::Review
+        );
+        assert_eq!(
+            decide_route(1, false, false, false, 5.0, 45.0, false),
+            Route::Review
+        );
     }
 
     #[test]
     fn modifier_forces_review_even_when_short_and_clean() {
-        assert_eq!(decide_route(0, false, false, true, 3.0, 45.0, false), Route::Review);
+        assert_eq!(
+            decide_route(0, false, false, true, 3.0, 45.0, false),
+            Route::Review
+        );
     }
 
     #[test]
     fn always_review_threshold() {
-        assert_eq!(decide_route(0, false, false, false, 1.0, 0.0, false), Route::Review);
+        assert_eq!(
+            decide_route(0, false, false, false, 1.0, 0.0, false),
+            Route::Review
+        );
     }
 
     #[test]
     fn app_switch_goes_to_clipboard_not_wrong_app() {
-        assert_eq!(decide_route(0, false, false, false, 8.0, 45.0, true), Route::Clipboard);
+        assert_eq!(
+            decide_route(0, false, false, false, 8.0, 45.0, true),
+            Route::Clipboard
+        );
     }
 
     #[test]
     fn review_outranks_app_switch() {
         // A long recording that also saw an app switch still opens review.
-        assert_eq!(decide_route(0, false, false, false, 90.0, 45.0, true), Route::Review);
+        assert_eq!(
+            decide_route(0, false, false, false, 90.0, 45.0, true),
+            Route::Review
+        );
     }
 }

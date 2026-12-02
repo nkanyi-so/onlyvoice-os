@@ -129,7 +129,13 @@ impl Store {
                 "INSERT INTO recordings ({RECORDING_COLS})
                  VALUES (?1, ?2, NULL, ?3, NULL, 0, 'recording', ?4, ?5, 0, NULL)"
             ),
-            params![recording_id, account_id, started_at_ms, session_dir, source_device],
+            params![
+                recording_id,
+                account_id,
+                started_at_ms,
+                session_dir,
+                source_device
+            ],
         )?;
         Ok(())
     }
@@ -225,7 +231,9 @@ impl Store {
                 // with the following wildcard escape and corrupts the match.
                 let like = format!(
                     "%{}%",
-                    q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+                    q.replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
                 );
                 let mut stmt = self.conn().prepare(&format!(
                     "SELECT DISTINCT {cols} FROM recordings rec
@@ -243,8 +251,7 @@ impl Store {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ))?;
-                let rows =
-                    stmt.query_map(params![account_id, like, limit], row_to_recording)?;
+                let rows = stmt.query_map(params![account_id, like, limit], row_to_recording)?;
                 for r in rows {
                     out.push(r?);
                 }
@@ -351,7 +358,14 @@ impl Store {
         self.conn().execute(
             "INSERT INTO transcripts (id, recording_id, engine, text, segments_json, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![t.id, t.recording_id, t.engine, t.text, t.segments_json, t.created_at_ms as i64],
+            params![
+                t.id,
+                t.recording_id,
+                t.engine,
+                t.text,
+                t.segments_json,
+                t.created_at_ms as i64
+            ],
         )?;
         Ok(t)
     }
@@ -434,11 +448,7 @@ impl Store {
         scoped_hit(n, transcript_id)
     }
 
-    pub fn transcripts_for(
-        &self,
-        account_id: &str,
-        recording_id: &str,
-    ) -> Result<Vec<Transcript>> {
+    pub fn transcripts_for(&self, account_id: &str, recording_id: &str) -> Result<Vec<Transcript>> {
         self.get_recording(account_id, recording_id)?;
         let mut stmt = self.conn().prepare(
             "SELECT id, recording_id, engine, text, edited_text, segments_json, created_at_ms
@@ -563,7 +573,15 @@ impl Store {
             "INSERT INTO action_outputs
                (id, transcript_id, action, model, is_cloud, text, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![a.id, a.transcript_id, a.action, a.model, a.is_cloud, a.text, a.created_at_ms as i64],
+            params![
+                a.id,
+                a.transcript_id,
+                a.action,
+                a.model,
+                a.is_cloud,
+                a.text,
+                a.created_at_ms as i64
+            ],
         )?;
         Ok(a)
     }
@@ -594,7 +612,12 @@ impl Store {
         self.conn().execute(
             "INSERT OR IGNORE INTO dictionary_entries (id, account_id, phrase, created_at_ms)
              VALUES (?1, ?2, ?3, ?4)",
-            params![Uuid::now_v7().to_string(), account_id, phrase, Self::now_ms() as i64],
+            params![
+                Uuid::now_v7().to_string(),
+                account_id,
+                phrase,
+                Self::now_ms() as i64
+            ],
         )?;
         Ok(())
     }

@@ -294,7 +294,8 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            conn.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
             let mut request = Vec::new();
             let mut buf = [0u8; 8192];
             loop {
@@ -381,12 +382,24 @@ mod tests {
 
         // Sized like text: the prompt, the transcript and a little JSON.
         let budget = REWRITE_SYSTEM_PROMPT.len() + TRANSCRIPT.len() + 200;
-        assert!(body.len() <= budget, "{} bytes for a text request", body.len());
+        assert!(
+            body.len() <= budget,
+            "{} bytes for a text request",
+            body.len()
+        );
 
         // No audio by any route: no WAV/RIFF bytes, no path into the
         // recordings folder, no multipart upload.
         let whole = String::from_utf8_lossy(&request).to_lowercase();
-        for forbidden in ["riff", "wavefmt", ".wav", "recordings/", "multipart", "base64", "audio"] {
+        for forbidden in [
+            "riff",
+            "wavefmt",
+            ".wav",
+            "recordings/",
+            "multipart",
+            "base64",
+            "audio",
+        ] {
             assert!(!whole.contains(forbidden), "request mentions {forbidden:?}");
         }
 
@@ -453,7 +466,10 @@ mod tests {
         let result = rewrite(&client, TRANSCRIPT);
         server.join().unwrap();
         assert!(result.is_err());
-        assert!(elsewhere.accept().is_err(), "the transcript followed a redirect");
+        assert!(
+            elsewhere.accept().is_err(),
+            "the transcript followed a redirect"
+        );
     }
 
     #[test]
@@ -477,7 +493,10 @@ mod tests {
         let err = rewrite(&client, TRANSCRIPT).unwrap_err().to_string();
         server.join().unwrap();
         assert!(err.contains("key was refused"), "{err}");
-        assert!(!err.contains("secret-key") && !err.contains("deploy"), "{err}");
+        assert!(
+            !err.contains("secret-key") && !err.contains("deploy"),
+            "{err}"
+        );
     }
 
     #[test]

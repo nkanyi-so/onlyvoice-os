@@ -80,10 +80,7 @@ pub fn start_recording(app: AppHandle) {
                             let _ = fwd.emit("ov://notice", format!("Input → {device}"));
                         }
                         RecorderEvent::Fault { message } => {
-                            let _ = fwd.emit(
-                                "ov://notice",
-                                format!("Audio saved — {message}"),
-                            );
+                            let _ = fwd.emit("ov://notice", format!("Audio saved — {message}"));
                         }
                         RecorderEvent::Stopped { .. } => break,
                         _ => {}
@@ -142,7 +139,12 @@ pub fn stop_for_quit(app: &AppHandle) {
     };
     if let Ok(summary) = recorder.stop() {
         let store = state.store.lock_safe();
-        finish_or_register(&store, &state.account_id, &summary, RecordingStatus::Transcribing);
+        finish_or_register(
+            &store,
+            &state.account_id,
+            &summary,
+            RecordingStatus::Transcribing,
+        );
     }
 }
 
@@ -276,7 +278,10 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
             Err(e) => {
                 // The row stays `recording`; the next launch picks it up.
                 state.release(&stopping_id);
-                let _ = app.emit("ov://notice", format!("Stop failed ({e}) — audio is on disk"));
+                let _ = app.emit(
+                    "ov://notice",
+                    format!("Stop failed ({e}) — audio is on disk"),
+                );
             }
         }
         let _ = app.emit("ov://history-changed", ());
@@ -296,8 +301,8 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
                 // Hold-to-talk, and the key came up while the old take was
                 // closing: that release found nothing to stop, so honour it
                 // now rather than record with nobody holding the key.
-                let released_meanwhile = key_was_down
-                    && !state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
+                let released_meanwhile =
+                    key_was_down && !state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
                 if released_meanwhile {
                     stop_and_process(app.clone(), false);
                 }
@@ -310,8 +315,10 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
 
         std::thread::sleep(Duration::from_secs(5));
         let state = app.state::<AppState>();
-        let superseded =
-            state.hud_discard_seq.load(std::sync::atomic::Ordering::SeqCst) != seq;
+        let superseded = state
+            .hud_discard_seq
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != seq;
         if !superseded
             && !state.is_recording()
             && !state.hud_fault.load(std::sync::atomic::Ordering::SeqCst)
@@ -337,7 +344,11 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
             return Err("that recording isn't discarded".into());
         }
         store
-            .set_recording_status(&state.account_id, &recording_id, RecordingStatus::Transcribing)
+            .set_recording_status(
+                &state.account_id,
+                &recording_id,
+                RecordingStatus::Transcribing,
+            )
             .map_err(|e| e.to_string())?;
         rec
     };
@@ -354,7 +365,15 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
     }
     let _ = app.emit("ov://history-changed", ());
     std::thread::spawn(move || {
-        process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, true, true);
+        process_session(
+            &app,
+            &rec.id,
+            rec.duration_secs,
+            None,
+            rec.faulted,
+            true,
+            true,
+        );
         if !app.state::<AppState>().is_recording() {
             let _ = app.emit("ov://state", "idle");
         }
@@ -390,14 +409,22 @@ pub fn stop_and_process(app: AppHandle, force_review: bool) {
             Err(e) => {
                 // The row stays `recording`; the next launch picks it up.
                 state.release(&stopping_id);
-                let _ = app.emit("ov://notice", format!("Stop failed ({e}) — audio is on disk"));
+                let _ = app.emit(
+                    "ov://notice",
+                    format!("Stop failed ({e}) — audio is on disk"),
+                );
                 let _ = app.emit("ov://state", "idle");
                 return;
             }
         };
         {
             let store = state.store.lock_safe();
-            finish_or_register(&store, &state.account_id, &summary, RecordingStatus::Transcribing);
+            finish_or_register(
+                &store,
+                &state.account_id,
+                &summary,
+                RecordingStatus::Transcribing,
+            );
         }
         process_session(
             &app,

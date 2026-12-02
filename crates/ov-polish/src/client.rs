@@ -119,7 +119,8 @@ impl OllamaClient {
 
     /// One-shot chat generation with the default ceiling.
     pub fn generate(&self, system: &str, user: &str) -> Result<String> {
-        self.generate_impl(system, &[], user, &self.agent).map(|g| g.text)
+        self.generate_impl(system, &[], user, &self.agent)
+            .map(|g| g.text)
     }
 
     /// Generation preceded by worked examples (user/assistant pairs). The
@@ -319,7 +320,10 @@ mod tests {
         let c = OllamaClient::with_base("http://127.0.0.1:9", "m", 30);
         let started = std::time::Instant::now();
         let err = crate::polish(&c, "some raw transcript text here", &[]).unwrap_err();
-        assert!(matches!(err, crate::PolishError::Unavailable(_) | crate::PolishError::Model(_)));
+        assert!(matches!(
+            err,
+            crate::PolishError::Unavailable(_) | crate::PolishError::Model(_)
+        ));
         assert!(started.elapsed().as_secs() < 10, "must fail fast, not hang");
     }
 }

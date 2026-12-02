@@ -18,8 +18,8 @@ use tauri::{AppHandle, Manager};
 
 use crate::state::{AppState, EngineSlot};
 
-pub use delivery::{process_session, store_polish_public};
 pub(crate) use delivery::polish_enabled;
+pub use delivery::{process_session, store_polish_public};
 pub use housekeeping::{purge_expired_discards, recover_on_launch};
 pub use lifecycle::{
     discard_recording, recover_discarded, start_recording, stop_and_process, stop_for_quit,

@@ -72,8 +72,7 @@ pub fn run() {
                         }
                         ShortcutState::Released => {
                             // Hold-to-talk: releasing after a real hold stops.
-                            if state.is_recording()
-                                && state.press_elapsed_ms() > HOLD_THRESHOLD_MS
+                            if state.is_recording() && state.press_elapsed_ms() > HOLD_THRESHOLD_MS
                             {
                                 pipeline::stop_and_process(app.clone(), forced);
                             }
