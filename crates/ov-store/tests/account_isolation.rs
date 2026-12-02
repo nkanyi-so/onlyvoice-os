@@ -96,7 +96,6 @@ fn dictionary_and_settings_are_scoped() {
 
     store.set_setting(&a, "hotkey", "right-option").unwrap();
     assert_eq!(store.get_setting(&b, "hotkey").unwrap(), None);
-
 }
 
 #[test]
