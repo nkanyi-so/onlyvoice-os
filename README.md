@@ -66,7 +66,8 @@ ollama pull qwen3:4b-instruct
 npm run tauri dev
 ```
 
-The app lives in the menu bar. `⌥ Space` held is hold-to-talk; tapped, it
+The app lives in the menu bar. If the menu bar is full, macOS hides the
+icon behind the notch; opening the app again brings up its window. `⌥ Space` held is hold-to-talk; tapped, it
 starts a take that runs until you tap again. `Esc` discards a take (it can be
 brought back for a day).
 

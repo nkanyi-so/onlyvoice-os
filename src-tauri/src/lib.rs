@@ -274,6 +274,22 @@ pub fn run() {
             demo::snapshot_then_quit_if_asked(app.handle());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running OnlyVoice");
+        .build(tauri::generate_context!())
+        .expect("error while running OnlyVoice")
+        .run(|app, event| {
+            // Opening the app again while it runs (Finder, Spotlight, `open`)
+            // shows the window. The menu bar icon is the usual way in, but
+            // on a full menu bar macOS hides it behind the notch, and then
+            // there would be no way to reach the window at all.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                let _ = app.emit("ov://open-view", "history");
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

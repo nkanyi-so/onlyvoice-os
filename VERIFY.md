@@ -64,6 +64,7 @@ Statuses last reviewed: 2 December 2026.
 - **[built and tested]** Which level a take comes out at: the default level, ⇧ for the other one, and never Rewrite when it is switched off. *(`level_for_take` tests in `src-tauri/src/rewrite.rs`)*
 - **[built and tested]** A settled edit yields the word fixes worth offering; a fix already decided is not offered again. *(`offer_tests` in `src-tauri/src/ui.rs`)*
 - **[built, untested]** The sheet learns from an edit only once it has settled (focus leaves the words, the level changes, Insert or Copy), comparing with the text as it was before the edit began, so a half-typed word is never offered; timed saves only save. *(No automated UI test.)*
+- **[built, untested]** Opening the app again while it is running shows the window, so it can be reached when macOS hides the menu bar icon behind the notch. *(No automated test; needs the bundled app.)*
 - **[built, untested]** The window, settings and pill as drawn in `design-reference/2026-12/`. *(Checked by eye from a demo run on sample data, `ONLYVOICE_DEMO_DIR`; pictures in `docs/screenshots/`. No automated UI test.)*
 - **[built, untested]** Polish failure, a polish the checker holds back, or a missed deadline → the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed). After an error or a missed deadline, polish is retried in the background; a held-back polish on the insert path is not retried.
 
