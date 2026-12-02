@@ -121,11 +121,11 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemoryKeyStore, Store};
+    use crate::Store;
 
     fn store_with_account() -> (Store, String) {
         let store = Store::open_in_memory().unwrap();
-        let a = store.create_account("Me", &MemoryKeyStore::default()).unwrap();
+        let a = store.create_account("Me").unwrap();
         (store, a.id)
     }
 
@@ -151,7 +151,7 @@ mod tests {
     fn status_filters_and_scoping() {
         let (store, acc) = store_with_account();
         let other = store
-            .create_account("Other", &MemoryKeyStore::default())
+            .create_account("Other")
             .unwrap()
             .id;
         store.upsert_correction(&acc, "mixed panel", "Mixpanel").unwrap();

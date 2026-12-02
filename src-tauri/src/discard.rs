@@ -111,11 +111,10 @@ pub fn expired(discards: &Discards, now_ms: u64) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ov_store::MemoryKeyStore;
 
     fn store_with_account() -> (Store, String) {
         let store = Store::open_in_memory().unwrap();
-        let account = store.create_account("Me", &MemoryKeyStore::default()).unwrap();
+        let account = store.create_account("Me").unwrap();
         (store, account.id)
     }
 
@@ -139,7 +138,7 @@ mod tests {
     #[test]
     fn marks_round_trip_and_are_scoped_to_the_account() {
         let (store, me) = store_with_account();
-        let other = store.create_account("Other", &MemoryKeyStore::default()).unwrap().id;
+        let other = store.create_account("Other").unwrap().id;
         assert!(load(&store, &me).is_empty());
         mark(&store, &me, "rec-1", 1_000).unwrap();
         mark(&store, &me, "rec-2", 2_000).unwrap();

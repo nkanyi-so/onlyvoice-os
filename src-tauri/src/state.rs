@@ -7,7 +7,7 @@ use std::time::Instant;
 use ov_asr::{AsrEngine, EngineId};
 use ov_audio::Recorder;
 use ov_polish::OllamaClient;
-use ov_store::{KeyStore, Store};
+use ov_store::Store;
 use tauri::{AppHandle, Emitter};
 
 use crate::sync::LockExt;
@@ -72,8 +72,9 @@ impl AppState {
         let models_dir = base.join("models");
 
         let store = Store::open(&base.join("onlyvoice.db"))?;
-        let keystore = keystore();
-        let account = store.ensure_default_account(&keystore)?;
+        // A plain database insert on first launch: nothing here touches the
+        // Keychain, so launch and capture never depend on it.
+        let account = store.ensure_default_account()?;
 
         // Load the ASR engine in the background — Whisper's Metal warmup can
         // take seconds and must never block launch or capture.
@@ -178,15 +179,4 @@ fn dirs_home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .expect("HOME is set on macOS")
-}
-
-pub fn keystore() -> impl KeyStore {
-    #[cfg(target_os = "macos")]
-    {
-        ov_store::keystore::KeychainKeyStore::new()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        ov_store::MemoryKeyStore::default()
-    }
 }

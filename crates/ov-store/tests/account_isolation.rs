@@ -1,13 +1,12 @@
 //! VERIFY §5 accounts criterion: two accounts, recordings never leak across,
 //! ownership enforced in SQL — plus cascade and retention behaviour.
 
-use ov_store::{MemoryKeyStore, RecordingStatus, Store, StoreError};
+use ov_store::{RecordingStatus, Store, StoreError};
 
 fn store_with_two_accounts() -> (Store, String, String) {
     let store = Store::open_in_memory().unwrap();
-    let ks = MemoryKeyStore::default();
-    let a = store.create_account("Account A", &ks).unwrap();
-    let b = store.create_account("Account B", &ks).unwrap();
+    let a = store.create_account("Account A").unwrap();
+    let b = store.create_account("Account B").unwrap();
     (store, a.id, b.id)
 }
 
