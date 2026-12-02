@@ -1,4 +1,4 @@
-# DECISIONS — OnlyVoice OS
+# DECISIONS — OnlyVoice
 
 Every decision tagged `[one-way]` (expensive/impossible to reverse — do not change without the author's explicit sign-off) or `[two-way]` (cheap to revisit; ones marked *defaulted* were chosen by Claude without interview and are the cheapest to challenge).
 

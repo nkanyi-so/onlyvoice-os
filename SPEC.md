@@ -1,4 +1,4 @@
-# SPEC — OnlyVoice OS
+# SPEC — OnlyVoice
 
 ## What this is
 

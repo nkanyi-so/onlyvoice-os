@@ -566,7 +566,7 @@ impl Store {
             .ok_or_else(|| StoreError::AccessDenied(format!("transcript {transcript_id}")))
     }
 
-    // ── dictionary / settings / app profiles ───────────────────────────────
+    // ── dictionary / settings ───────────────────────────────
 
     pub fn add_dictionary_entry(&self, account_id: &str, phrase: &str) -> Result<()> {
         let phrase = phrase.trim();
@@ -613,34 +613,6 @@ impl Store {
                 "SELECT value FROM settings WHERE account_id = ?1 AND key = ?2",
                 params![account_id, key],
                 |r| r.get(0),
-            )
-            .optional()?)
-    }
-
-    pub fn set_app_profile(
-        &self,
-        account_id: &str,
-        bundle_id: &str,
-        tone: &str,
-        note: Option<&str>,
-    ) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO app_profiles (id, account_id, bundle_id, tone, note)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(account_id, bundle_id)
-             DO UPDATE SET tone = excluded.tone, note = excluded.note",
-            params![Uuid::now_v7().to_string(), account_id, bundle_id, tone, note],
-        )?;
-        Ok(())
-    }
-
-    pub fn app_profile(&self, account_id: &str, bundle_id: &str) -> Result<Option<(String, Option<String>)>> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT tone, note FROM app_profiles WHERE account_id = ?1 AND bundle_id = ?2",
-                params![account_id, bundle_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
     }
