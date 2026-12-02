@@ -4,6 +4,8 @@
 //! disk and the manifest reflects reality.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -75,6 +77,10 @@ enum Command {
 pub struct Recorder {
     recording_id: String,
     cmd_tx: Sender<Command>,
+    /// While set, incoming audio is dropped instead of written. The source
+    /// stays open, so resuming is instant; chunk format and manifest are
+    /// unaffected — a paused span simply is not in the session.
+    paused: Arc<AtomicBool>,
     handle: JoinHandle<Result<SessionSummary>>,
 }
 
@@ -98,15 +104,18 @@ impl Recorder {
         let (cmd_tx, cmd_rx) = bounded::<Command>(1);
         let (event_tx, event_rx) = unbounded::<RecorderEvent>();
         let rid = recording_id.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let loop_paused = Arc::clone(&paused);
         let handle = std::thread::Builder::new()
             .name("ov-recorder".into())
-            .spawn(move || run_loop(config, rid, writer, factory, cmd_rx, event_tx))
+            .spawn(move || run_loop(config, rid, writer, factory, cmd_rx, event_tx, loop_paused))
             .map_err(AudioError::Io)?;
 
         Ok((
             Self {
                 recording_id,
                 cmd_tx,
+                paused,
                 handle,
             },
             event_rx,
@@ -115,6 +124,16 @@ impl Recorder {
 
     pub fn recording_id(&self) -> &str {
         &self.recording_id
+    }
+
+    /// Pause or resume capture. Audio arriving while paused is discarded;
+    /// everything captured before and after is written as usual.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     /// Request a clean stop and wait for the session to finish.
@@ -138,6 +157,7 @@ fn run_loop(
     mut factory: SourceFactory,
     cmd_rx: Receiver<Command>,
     event_tx: Sender<RecorderEvent>,
+    paused: Arc<AtomicBool>,
 ) -> Result<SessionSummary> {
     let (src_tx, mut src_rx) = unbounded::<SourceEvent>();
     let mut source = factory()?;
@@ -173,6 +193,8 @@ fn run_loop(
             break 'outer;
         }
         match src_rx.recv_timeout(Duration::from_millis(100)) {
+            // Paused: the user asked for this audio not to be recorded.
+            Ok(SourceEvent::Batch(_)) if paused.load(Ordering::SeqCst) => {}
             Ok(SourceEvent::Batch(batch)) => {
                 let rms = rms(&batch.samples);
                 let _ = event_tx.send(RecorderEvent::Level { rms });
@@ -186,6 +208,9 @@ fn run_loop(
                 source.stop(); // make sure the dying source can't keep feeding us
                 // Salvage batches already in flight from the old source.
                 while let Ok(ev) = src_rx.try_recv() {
+                    if paused.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     if let SourceEvent::Batch(batch) = ev {
                         let pcm = try_or_fault!('outer, resampler.process(&batch.samples), "resample");
                         try_or_fault!('outer, writer.write(&pcm), "chunk write");
@@ -258,6 +283,7 @@ fn run_loop(
     let drain_deadline = Instant::now() + Duration::from_millis(500);
     'drain: while Instant::now() < drain_deadline {
         match src_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(SourceEvent::Batch(_)) if paused.load(Ordering::SeqCst) => {}
             Ok(SourceEvent::Batch(batch)) => {
                 if let Ok(pcm) = resampler.process(&batch.samples) {
                     if writer.write(&pcm).is_err() {
@@ -345,6 +371,48 @@ mod tests {
         assert!(evs
             .iter()
             .any(|e| matches!(e, RecorderEvent::Stopped { .. })));
+    }
+
+    #[test]
+    fn a_paused_span_is_not_recorded_and_the_session_stays_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RecorderConfig::new(dir.path().to_path_buf(), "acc-1".into());
+        let (rec, _events) = Recorder::start(config, synthetic_factory()).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        rec.set_paused(true);
+        assert!(rec.is_paused());
+        std::thread::sleep(Duration::from_millis(1500));
+        rec.set_paused(false);
+        std::thread::sleep(Duration::from_millis(700));
+        let summary = rec.stop().unwrap();
+        assert!(!summary.faulted);
+        // ~1.4s captured around a 1.5s pause: well under the 2.9s wall time.
+        assert!(
+            summary.duration_secs > 0.8 && summary.duration_secs < 2.1,
+            "paused audio leaked in or live audio was lost: {}s",
+            summary.duration_secs
+        );
+        let manifest = Manifest::load(&summary.session_dir).unwrap();
+        assert_eq!(manifest.status, crate::manifest::SessionStatus::Finalized);
+        for c in &manifest.chunks {
+            let (rate, samples) = wav::read_samples(&summary.session_dir.join(&c.file)).unwrap();
+            assert_eq!(rate, TARGET_SAMPLE_RATE);
+            assert_eq!(samples.len() as u64, c.samples);
+        }
+    }
+
+    #[test]
+    fn stopping_while_paused_keeps_what_was_captured() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RecorderConfig::new(dir.path().to_path_buf(), "acc-1".into());
+        let (rec, _events) = Recorder::start(config, synthetic_factory()).unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        rec.set_paused(true);
+        std::thread::sleep(Duration::from_millis(600));
+        let summary = rec.stop().unwrap();
+        assert!(!summary.faulted);
+        assert!(summary.duration_secs > 0.4, "got {}", summary.duration_secs);
+        assert!(summary.duration_secs < 1.2, "got {}", summary.duration_secs);
     }
 
     #[test]
