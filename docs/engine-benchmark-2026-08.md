@@ -23,6 +23,11 @@ Reproduce:
   --max-minutes 30
 ```
 
+Real names, phrases and recording ids in this document have been replaced
+with neutral stand-ins ("Product A", "Name A", "CODE-1", "phrase 1"). The
+counts in the table are unchanged. One figure in the prose below was corrected to
+match the table: the first engine mis-heard *Product A* five times, not three.
+
 ## Result — 20 recordings, 31.3 minutes of real speech
 
 ```
@@ -41,7 +46,7 @@ CODE-4                        0 right / 0 wrong      1 right / 0 wrong
 CODE-4B                       0 right / 0 wrong      1 right / 0 wrong
 CODE-1                        1 right / 0 wrong      3 right / 0 wrong
 CODE-2                        1 right / 0 wrong      2 right / 0 wrong
-CODE-4                        0 right / 0 wrong      1 right / 0 wrong
+CODE-4 (repeat)               0 right / 0 wrong      1 right / 0 wrong
 phrase 2                      0 right / 2 wrong      0 right / 2 wrong
 Language A                    0 right / 1 wrong      0 right / 1 wrong
 label 1                       0 right / 2 wrong      0 right / 3 wrong

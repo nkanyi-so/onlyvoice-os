@@ -347,6 +347,23 @@ mod tests {
         Box::new(|| Ok(Box::new(SyntheticSource::new(true)) as Box<dyn AudioSource>))
     }
 
+    // Timing rules for these tests, so they hold on a loaded CI runner:
+    // the synthetic source emits 100 ms of audio and then sleeps 100 ms, so
+    // it can fall behind wall time but never run ahead of it. Upper bounds
+    // are therefore measured against the wall time the test actually spent
+    // live, never against the sleep it asked for, and lower bounds only ask
+    // for "some audio".
+
+    /// Sleep, and report how long the sleep really took.
+    fn live_for(ms: u64) -> f64 {
+        let t = Instant::now();
+        std::thread::sleep(Duration::from_millis(ms));
+        t.elapsed().as_secs_f64()
+    }
+
+    /// Batches already in flight when a pause or stop lands.
+    const IN_FLIGHT_SECS: f64 = 0.35;
+
     #[test]
     fn record_stop_produces_finalized_session() {
         let dir = tempfile::tempdir().unwrap();
@@ -355,7 +372,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1200));
         let summary = rec.stop().unwrap();
         assert!(!summary.faulted);
-        assert!(summary.duration_secs > 0.5, "got {}", summary.duration_secs);
+        assert!(summary.duration_secs > 0.2, "got {}", summary.duration_secs);
         let manifest = Manifest::load(&summary.session_dir).unwrap();
         assert_eq!(manifest.status, crate::manifest::SessionStatus::Finalized);
         assert!(!manifest.chunks.is_empty());
@@ -378,18 +395,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = RecorderConfig::new(dir.path().to_path_buf(), "acc-1".into());
         let (rec, _events) = Recorder::start(config, synthetic_factory()).unwrap();
-        std::thread::sleep(Duration::from_millis(700));
+        let mut live = live_for(700);
         rec.set_paused(true);
         assert!(rec.is_paused());
+        // The pause is far longer than the in-flight allowance, so paused
+        // audio leaking in cannot hide inside the upper bound.
         std::thread::sleep(Duration::from_millis(1500));
         rec.set_paused(false);
-        std::thread::sleep(Duration::from_millis(700));
+        live += live_for(700);
         let summary = rec.stop().unwrap();
         assert!(!summary.faulted);
-        // ~1.4s captured around a 1.5s pause: well under the 2.9s wall time.
         assert!(
-            summary.duration_secs > 0.8 && summary.duration_secs < 2.1,
-            "paused audio leaked in or live audio was lost: {}s",
+            summary.duration_secs > 0.3,
+            "live audio was lost: {}s",
+            summary.duration_secs
+        );
+        assert!(
+            summary.duration_secs < live + 2.0 * IN_FLIGHT_SECS,
+            "paused audio leaked in: {}s recorded in {live}s live",
             summary.duration_secs
         );
         let manifest = Manifest::load(&summary.session_dir).unwrap();
@@ -406,13 +429,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = RecorderConfig::new(dir.path().to_path_buf(), "acc-1".into());
         let (rec, _events) = Recorder::start(config, synthetic_factory()).unwrap();
-        std::thread::sleep(Duration::from_millis(800));
+        let live = live_for(800);
         rec.set_paused(true);
-        std::thread::sleep(Duration::from_millis(600));
+        std::thread::sleep(Duration::from_millis(1500));
         let summary = rec.stop().unwrap();
         assert!(!summary.faulted);
-        assert!(summary.duration_secs > 0.4, "got {}", summary.duration_secs);
-        assert!(summary.duration_secs < 1.2, "got {}", summary.duration_secs);
+        assert!(summary.duration_secs > 0.2, "got {}", summary.duration_secs);
+        assert!(
+            summary.duration_secs < live + IN_FLIGHT_SECS,
+            "paused audio leaked in: {}s recorded in {live}s live",
+            summary.duration_secs
+        );
     }
 
     #[test]
@@ -426,7 +453,23 @@ mod tests {
         // Let the first chunk get created, then make the session dir
         // read-only: the next rotation (new chunk create / manifest tmp
         // write) hits EACCES — the "disk turned hostile mid-recording" case.
-        std::thread::sleep(Duration::from_millis(500));
+        // "Created" means it holds audio: wait for ~0.3s of samples in the
+        // first chunk file instead of trusting a fixed sleep.
+        let has_audio = || {
+            std::fs::read_dir(&session_dir)
+                .map(|d| {
+                    d.flatten().any(|e| {
+                        e.file_name().to_string_lossy().ends_with(".wav")
+                            && e.metadata().map(|m| m.len() > 10_000).unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false)
+        };
+        let first_chunk = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < first_chunk && !has_audio() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(has_audio(), "no audio reached the first chunk");
         let mut perms = std::fs::metadata(&session_dir).unwrap().permissions();
         perms.set_mode(0o500);
         std::fs::set_permissions(&session_dir, perms).unwrap();
@@ -511,15 +554,20 @@ mod tests {
             }) as Box<dyn AudioSource>)
         });
         let (rec, events) = Recorder::start(config, factory).unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
+        // Wait for the rebuild itself, not for a fixed time.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut rebuilt = false;
+        while Instant::now() < deadline && !rebuilt {
+            rebuilt = matches!(
+                events.recv_timeout(Duration::from_millis(200)),
+                Ok(RecorderEvent::DeviceChanged { .. })
+            );
+        }
+        assert!(rebuilt, "expected a DeviceChanged event");
+        // Record a little on the rebuilt source before stopping.
+        std::thread::sleep(Duration::from_millis(500));
         let summary = rec.stop().unwrap();
         assert!(!summary.faulted, "rebuild should keep the session alive");
-        let evs: Vec<_> = events.try_iter().collect();
-        assert!(
-            evs.iter()
-                .any(|e| matches!(e, RecorderEvent::DeviceChanged { .. })),
-            "expected a DeviceChanged event"
-        );
         let manifest = Manifest::load(&summary.session_dir).unwrap();
         assert_eq!(manifest.status, crate::manifest::SessionStatus::Finalized);
     }

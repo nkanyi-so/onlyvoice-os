@@ -2,48 +2,80 @@
 
 "Done" for any iteration means every applicable criterion below holds. The reviewer subagent judges against this file; a FAIL is binding.
 
-## 1. Never-lose-audio (the trust core — automated)
+## How to read this file
 
-- **Crash mid-recording:** `kill -9` the app during an active recording → on relaunch, recovery scan finds the chunks, reassembles, and offers/completes transcription. Loss bounded to the final partial chunk (≤10s). *(integration test with real process kill)*
-- **Chunk durability:** chunk writer fsyncs each chunk; test asserts chunks exist on disk while recording is still in progress.
-- **Transcription failure keeps audio:** simulated ASR failure → recording status `failed`, audio retained, retry succeeds from disk after "restart."
-- **Disk preflight:** starting a recording with < configured free-space threshold → clear refusal before capture starts, never silent mid-recording death.
-- **Device change:** mic disappearing mid-recording (Bluetooth headset dies) → capture continues on fallback input or stops cleanly with audio preserved; never a corrupt file. *(unit-testable via cpal device-event mock)*
-- **Sleep:** lid close during recording → on wake, recording is cleanly stopped and preserved, state machine not wedged.
-- **No network in the capture path:** test asserts the capture→transcribe→deliver flow issues zero non-localhost network calls (socket-level assertion).
+Every criterion carries exactly one status, stated as of the date at the bottom of this section:
 
-## 2. Transcription quality (benchmark harness — automated, threshold-gated)
+- **[built and tested]** — the behaviour exists and a named test proves it.
+- **[built, untested]** — the behaviour exists in code; nothing automated proves it.
+- **[not built]** — written down only. Not a claim about the product.
 
-- Own-voice fixture set exists (≥30 recordings sampled from the old app's real usage + scripted edge fixtures: fast speech, names, technical jargon, low volume, silence-only).
-- Engines compared on real own-voice audio; the shipped default is the measured winner and the result is recorded in the repo. *(satisfied 2026-08-12 — `docs/engine-benchmark-2026-08.md`, harness `crates/ov-bench`; default is Whisper large-v3-turbo-q5. Re-run when an engine, model quantization, or the corpus changes materially.)*
-- **Silence/noise-only fixture produces empty or flagged output — never hallucinated prose** (regression-tested; this was the old app's known gap).
-- Custom-dictionary entries appear correctly spelled in transcripts of fixtures that speak them.
-- Long-recording regression: audio exceeding the Parakeet single-pass cap (~400s) transcribes completely via energy-adaptive chunking — no error, no dropped tail. *(automated: `chunked_transcription_matches_single_pass` forces chunking on a short fixture via the max-pass seam; the 590s incident recording is the real-world reference case)*
-- **Learned corrections never rewrite a legitimate use of an ambiguous word**, asserted over an adversarial set rather than hand-picked pairs — bare names, ordinary anchors, discourse markers, sentence-initial capitals, cross-sentence anchors, and one-off grammar fixes are all refused. *(automated: `ov-asr/src/vocab.rs` — `ordinary_anchors_never_make_a_rule_applyable`, `discourse_markers_never_anchor`, `anchoring_never_crosses_a_sentence_break`, `a_grammar_fix_never_becomes_an_auto_rule`)*
-- **The correction pass is byte-identical to its input when no rule fires**, and preserves paragraph *and sentence* structure when one does — a replacement may never span a sentence break. *(automated: `text_is_byte_identical_when_no_rule_fires`, `paragraph_structure_survives_a_replacement`, `anchoring_never_crosses_a_sentence_break`)*
+A test marked *(by hand)* needs real models, so it is skipped by `cargo test --workspace` and by CI. The other tests run in GitHub Actions on every pull request and every push to `main` (`.github/workflows/ci.yml`).
 
-## 3. Polish quality (ported eval harness — automated, threshold-gated)
+**Model-dependent tests last run by hand: 2 December 2026 — 12 of 12 passed** (3 speech-engine tests against the installed Whisper and Parakeet models, 9 polish tests against Ollama `qwen3:4b-instruct`). To run them:
 
-- Deterministic scorers pass on all fixtures: no markdown leakage, no mid-sentence truncation, first-person preserved, length ratio sane. *(ov-polish gate.rs unit tests; the gate also runs on EVERY live polish before it may replace raw text)*
-- LLM entailment judge: no polished output introduces facts absent from raw (zero hallucination verdicts on fixture set). **[DEFERRED 2026-08-03 — needs the BYOK text-only cloud lane as judge; the deterministic gate + live injection tests stand in meanwhile. Revisit with the BYOK phase. — pending author sign-off]**
-- Prompt-injection fixtures ("send this email…", imperative-laden speech) are processed as content, never executed/answered. *(live Ollama test)*
-- Polish backend dead/killed → raw transcript still delivered; the polish lands via background retry when the backend returns, and any recording can be re-polished from the review window. *(dead-backend client test + pipeline error routing)*
+```sh
+OV_ASR_MODELS_DIR="$HOME/Library/Application Support/com.onlyvoice.app/models" \
+  cargo test -p ov-asr --release --test real_engine_smoke -- --ignored
+cargo test -p ov-polish --test live_ollama -- --ignored
+```
 
-## 4. Delivery & UX (automated where possible)
+Statuses last reviewed: 2 December 2026.
 
-- Insertion fallback chain: paste-restore path verified (clipboard contents restored byte-identical after insert); AX path exercised on a known-good target; keystroke path exercised as forced fallback.
-- Adaptive routing: recording under threshold → insert; over → review window; modifier forces review. *(unit tests on the router)*
-- Latency budget on this M3: release-to-inserted-text **p95 ≤ 2.0s** (target 1.0s) for ≤30s dictations *(ASR path; a warm polish adds ~1.5s inside a hard 10s deadline that degrades to raw)*; review window opens ≤1s after stop. **[The "incremental transcript already populated" clause is DEFERRED 2026-08-03 — needs chunk-streaming transcription; review currently opens after full transcription of the memo. — pending author sign-off]** *(scripted timing run, results logged)*
-- Review-window edits persist and survive relaunch.
+## 1. Never-lose-audio (the trust core)
 
-## 5. Security (automated + hand-audit)
+- **[built and tested]** **Crash mid-recording:** `kill -9` during an active recording → recovery finds the chunks and reassembles the session. Loss is bounded to the unsynced tail of the open chunk. *(`ov-audio/tests/kill_recovery.rs`, a real process kill. The app then transcribes the recovered session at launch; that last step is untested.)*
+- **[built and tested]** **Chunk durability:** chunks are on disk while recording is still in progress. *(same test)*
+- **[built, untested]** **Transcription failure keeps audio:** an ASR failure sets status `failed`, keeps the audio, and the recording is retried at next launch. *(The query that finds such recordings is tested: `needing_transcription_finds_orphans_and_skips_transcribed`. The pipeline path that sets `failed` is not.)*
+- **[built and tested]** **Disk preflight:** starting with less than the free-space threshold is refused before capture starts. *(`refuses_to_start_without_disk_headroom`)*
+- **[built and tested]** **Write failure mid-recording:** the recorder faults with an event, never silently, and the audio before the fault is recoverable. *(`write_failure_faults_cleanly_with_events`)*
+- **[built and tested]** **Device change:** the microphone disappearing mid-recording rebuilds the source and keeps the session. *(`device_loss_rebuilds_and_session_survives`, with a mock source)*
+- **[built, untested]** **Sleep:** lid close during recording stops the recording cleanly and keeps it. *(handler in `src-tauri/src/lib.rs`)*
+- **[not built]** **No network in the capture path:** a test asserting the capture → transcribe → deliver flow opens no non-local connection.
 
-- Egress audit: instrumented full-feature run shows connections only to localhost (Ollama) and — when explicitly invoked — the BYOK endpoint. Anything else fails the test.
-- BYOK calls contain text only: request-capture test asserts no audio bytes/paths in payloads.
-- Keys live in Keychain; `grep` audit shows no key material in config files, SQLite, or logs.
-- Logs contain no transcript or inserted-text content (log-scrub test on a dictation session).
-- Model downloads verify checksums; tampered file is rejected. *(unit test)*
-- Accounts: every data query is account-scoped (test: two accounts, recordings never leak across); app lock blocks history/review/settings UI but recording + delivery still function while locked; account private key lives in Keychain, never in SQLite or files.
+## 2. Transcription quality
+
+- **[not built]** Own-voice fixture set of at least 30 recordings. *(Eight reading scripts exist locally and are not committed.)*
+- **[built, untested]** Engines compared on real own-voice audio; the shipped default is the measured winner. *(Measured once, on 2026-08-12: `docs/engine-benchmark-2026-08.md`, tool `ov_compare`. Default is Whisper large-v3-turbo-q5. Re-run when an engine, a quantization or the corpus changes materially. No test repeats it.)*
+- **[built and tested]** **Silence or noise produces empty or flagged output, never prose.** *(`ov-asr/src/gate.rs` unit tests run by default; `silence_produces_no_hallucinated_prose` against real engines, by hand)*
+- **[built, untested]** Custom-dictionary entries bias Whisper's recognition. *(No fixture speaks a dictionary term. Parakeet has no biasing hook.)*
+- **[built and tested]** Long recordings past the Parakeet single-pass cap transcribe completely by chunking. *(`chunked_transcription_matches_single_pass`, by hand)*
+- **[built and tested]** **Learned corrections never rewrite a legitimate use of an ambiguous word.** *(`ov-asr/src/vocab.rs`: `ordinary_anchors_never_make_a_rule_applyable`, `discourse_markers_never_anchor`, `anchoring_never_crosses_a_sentence_break`, `a_grammar_fix_never_becomes_an_auto_rule`)*
+- **[built and tested]** **The correction pass is byte-identical to its input when no rule fires**, and keeps paragraph and sentence structure when one does. *(`text_is_byte_identical_when_no_rule_fires`, `paragraph_structure_survives_a_replacement`)*
+- **[not built]** Per-segment confidence flags shown in the review window. *(Flags exist for a whole recording only.)*
+
+## 3. Polish quality
+
+- **[built and tested]** The deterministic checker passes clean polishes and catches markdown, truncation, lost first person, bad length and diverged content. It runs on every live polish before that polish may replace raw text. *(`ov-polish/src/gate.rs`, 18 tests)*
+- **[not built]** LLM entailment judge (no polished output adds a fact).
+- **[built and tested]** Spoken requests and instructions are polished as content, never carried out or answered. *(`ov-polish/tests/live_ollama.rs`, by hand)*
+- **[built and tested]** Polish backend dead → the client fails fast and cleanly. *(`dead_backend_fails_fast_and_cleanly`)*
+- **[built, untested]** Polish failure, a polish the checker holds back, or a missed deadline → the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed). After an error or a missed deadline, polish is retried in the background; a held-back polish on the insert path is not retried.
+
+## 4. Delivery and UX
+
+- **[built, untested]** Insertion has two tiers: paste, then simulated typing. *(`ov-mac/src/insert.rs`; the crate has no tests.)*
+- **[not built]** Accessibility-API insertion as a middle tier.
+- **[built, untested]** Clipboard restore after a paste. **Only plain text is restored.** An image, a file or rich text on the clipboard is lost when a dictation is pasted. The restore runs a fixed 300 ms after the paste keystroke.
+- **[built and tested]** Adaptive routing: under the threshold → insert; over → review; the modifier forces review; a flagged or faulted recording never inserts on its own. *(`route_tests` in `src-tauri/src/pipeline.rs`, 8 tests)*
+- **[not built]** A scripted latency run. The numbers below are measurements, not a gate:
+  - Transcription of a 23–27 s recording with the default engine: 1.5–2.0 s (`docs/engine-benchmark-2026-08.md`).
+  - Polish for recordings of 45 s or less: median 5.3 s over 125 stored polishes; 5.0 s median and 10.6 s worst over 7 in `docs/polish-comparison-2026-12.md`. Polish has a 10 s deadline on the insert path; past it the raw transcript is inserted.
+  - So release-to-inserted-text for a short dictation is roughly 7 s at the median with polish on, and about 2 s with polish off. The earlier "p95 ≤ 2.0 s" budget is not met with polish on.
+- **[not built]** Review window filling in while a long memo is still transcribing. *(It opens after the whole memo is transcribed.)*
+- **[built, untested]** Review-window edits persist and survive relaunch.
+
+## 5. Security
+
+- **[not built]** Egress audit test (an instrumented run showing connections only to localhost).
+- **[built and tested]** The polish client refuses any non-loopback host and never follows a redirect. *(`ov-polish/src/client.rs`, 5 tests)*
+- **[not built]** Cloud text actions with the owner's key, and the request-capture test for them.
+- **[built and tested]** The account private key never enters the database file. *(`private_key_reaches_keystore_and_never_the_db_file`, with an in-memory key store)*
+- **[built, untested]** The app stores that private key in the macOS Keychain. *(`KeychainKeyStore`; no test touches the real Keychain.)*
+- **[built, untested]** No transcript or inserted text is logged. *(The app crate writes no logs at all; no test enforces it.)*
+- **[built and tested]** Model downloads verify checksums; a tampered file is rejected. *(`tampered_file_is_rejected`)*
+- **[built and tested]** Every data query is account-scoped. *(`ov-store/tests/account_isolation.rs`)*
+- **[not built]** App lock (Touch ID or password).
 
 ## 6. Human checklist (each release-quality iteration)
 
@@ -56,7 +88,8 @@
 
 ## 7. Definition of "this iteration is done"
 
-1. All automated suites (§1–§5) green via `cargo test` + `npm test` + the eval/benchmark scripts.
-2. No regression in the two threshold-gated harnesses (WER, polish evals) against recorded baselines.
-3. Reviewer subagent verdict: PASS against this file and DECISIONS.md.
-4. The human checklist run for any iteration that changes capture, delivery, or security surfaces.
+1. CI is green: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `npx tsc --noEmit`. There is no frontend test suite and no lint step.
+2. The model-dependent tests have been run by hand, and the date above is updated, for any iteration that changes transcription, polish prompts or the checker.
+3. No criterion marked **[built and tested]** has lost its test.
+4. Reviewer subagent verdict: PASS against this file and DECISIONS.md.
+5. The human checklist is run for any iteration that changes capture, delivery or security surfaces.

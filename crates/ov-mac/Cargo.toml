@@ -2,6 +2,7 @@
 name = "ov-mac"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "OnlyVoice macOS integration: text insertion, frontmost app, secure input, sleep"
 
 [dependencies]

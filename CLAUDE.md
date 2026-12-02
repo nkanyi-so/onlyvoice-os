@@ -2,7 +2,7 @@
 
 ## What this project is
 
-OnlyVoice: a personal, fully-local voice-dictation tool for macOS (Tauri 2 — Rust core, TypeScript/React UI). Hold a key, speak, polished text lands at the cursor; long memos land in a review window. Audio never leaves the machine; crash-safety of recordings is the core trust requirement. Detail in SPEC.md; landscape research in RESEARCH.md.
+OnlyVoice: a personal, fully-local voice-dictation tool for macOS (Tauri 2 — Rust core, TypeScript/React UI). Hold a key, speak, polished text lands at the cursor; long memos land in a review window. Audio never leaves the machine; crash-safety of recordings is the core trust requirement. Detail in SPEC.md; landscape research in docs/RESEARCH.md.
 
 ## How I work here
 
