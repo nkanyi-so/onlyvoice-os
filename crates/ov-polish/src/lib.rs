@@ -6,16 +6,20 @@
 //! polish can NEVER block delivery — if the model is missing, slow, or its
 //! output fails the deterministic gate, the raw transcript ships instead.
 //!
-//! Network: localhost Ollama only (one of the three DECISIONS #9-allowed
-//! egress paths). Nothing here can reach beyond 127.0.0.1.
+//! Network: the local polish talks to Ollama on 127.0.0.1 only. The one
+//! exception in the whole app is [`rewrite`]: when the owner asks for a
+//! Rewrite, the transcript text of that take goes to api.anthropic.com
+//! (DECISIONS #3/#9: text only, explicit, the owner's own key).
 
 pub mod client;
 pub mod gate;
 pub mod prompts;
+pub mod rewrite;
 
 pub use client::OllamaClient;
 pub use gate::{bigram_fidelity, vet_polish, PolishIssue};
 pub use prompts::{Action, POLISH_PROMPT_VERSION};
+pub use rewrite::{rewrite, AnthropicClient, RewriteOutcome, DEFAULT_REWRITE_MODEL, REWRITE_PROMPT_VERSION};
 
 #[derive(thiserror::Error, Debug)]
 pub enum PolishError {
