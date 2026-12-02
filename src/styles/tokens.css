@@ -1,0 +1,147 @@
+/* Colours and type for the main window. Light and dark follow the system
+   setting; there is no switch in the app. Fonts are bundled, never fetched. */
+@import "@fontsource-variable/geist/wght.css";
+@import "@fontsource-variable/geist-mono/wght.css";
+
+:root {
+  color-scheme: light dark;
+  --paper: #f5f3ee;
+  --surface: #fbfaf7;
+  --ink: #1f2023;
+  --muted: #5e6066;
+  --line: #e2dfd7;
+  --accent: #2f7d4f;
+  --accentbg: #e4efe6;
+  --sel: #eae7df;
+  --sans: "Geist Variable", Geist, system-ui, sans-serif;
+  --mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #17181a;
+    --surface: #1e1f22;
+    --ink: #eceae4;
+    --muted: #a3a5ab;
+    --line: #2e3034;
+    --accent: #8cc79a;
+    --accentbg: #24322a;
+    --sel: #26282b;
+  }
+}
+
+html {
+  background: var(--paper);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 15px;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  left: -9999px;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+/* The dial: one choice pressed at a time. */
+.dial {
+  display: inline-flex;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 12px;
+  background: var(--sel);
+}
+
+.dial button {
+  height: 38px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.dial-compact button {
+  height: 36px;
+  padding: 0 12px;
+}
+
+.dial button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.dial button:disabled {
+  opacity: 0.5;
+}
+
+/* Buttons shared by the sheet and settings. */
+.btn {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.btn-solid {
+  border: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 500;
+}
+
+.btn-plain {
+  background: transparent;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

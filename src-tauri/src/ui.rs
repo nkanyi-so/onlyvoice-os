@@ -197,7 +197,7 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
             crate::pipeline::store_polish_public(&state, &Some(transcript_id), &outcome);
             let _ = handle.emit("ov://history-changed", ());
         } else {
-            let _ = handle.emit("ov://notice", "Polish failed — raw transcript unchanged");
+            let _ = handle.emit("ov://notice", "Clean didn't finish. Your words are unchanged.");
         }
     });
     Ok(())
@@ -209,6 +209,9 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn ui_rewrite(app: AppHandle, id: String) -> Result<(), String> {
     let state = app.state::<AppState>();
+    if !crate::rewrite::rewrite_enabled(&state.store.lock_safe(), &state.account_id) {
+        return Err("Rewrite is turned off in Settings".into());
+    }
     if !state.rewrite_key.is_present() {
         return Err("Rewrite needs an API key — add one in Settings".into());
     }
@@ -257,7 +260,11 @@ pub fn ui_rewrite_key_clear(app: AppHandle) -> Result<(), String> {
 
 /// Persist a review-window edit of the POLISHED text.
 #[tauri::command]
-pub fn ui_save_polish_edit(app: AppHandle, polish_id: String, text: String) -> Result<(), String> {
+pub fn ui_save_polish_edit(
+    app: AppHandle,
+    polish_id: String,
+    text: String,
+) -> Result<Vec<CorrectionRow>, String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
     let previous = store
@@ -267,8 +274,7 @@ pub fn ui_save_polish_edit(app: AppHandle, polish_id: String, text: String) -> R
     store
         .save_polish_edit(&state.account_id, &polish_id, &text)
         .map_err(|e| e.to_string())?;
-    learn_from_edit(&state, &store, &previous, &text);
-    Ok(())
+    Ok(learn_from_edit(&state, &store, &previous, &text))
 }
 
 // ── corrections (learned vocabulary) ───────────────────────────────────────
@@ -356,7 +362,7 @@ pub fn ui_save_transcript_edit(
     app: AppHandle,
     transcript_id: String,
     text: String,
-) -> Result<(), String> {
+) -> Result<Vec<CorrectionRow>, String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
     let previous = store
@@ -366,24 +372,62 @@ pub fn ui_save_transcript_edit(
     store
         .save_transcript_edit(&state.account_id, &transcript_id, &text)
         .map_err(|e| e.to_string())?;
-    learn_from_edit(&state, &store, &previous, &text);
-    Ok(())
+    Ok(learn_from_edit(&state, &store, &previous, &text))
 }
 
 /// Mine an edit for vocabulary the app got wrong. Replacement rules land as
 /// suggestions (they need approval — a wrong rule corrupts future text);
 /// canonical terms go straight into the dictionary, which only ever biases
 /// recognition and can be removed in Settings.
-fn learn_from_edit(state: &AppState, store: &ov_store::Store, before: &str, after: &str) {
+/// Record the word fixes an edit contains, and return the ones worth
+/// offering to make permanent right there in the sheet.
+///
+/// Recording is a suggestion only. Nothing reaches the dictionary or the
+/// correction pass until the owner says "Always" (in the sheet) or "Always
+/// fix" (in settings): an unapproved write would let ordinary editorial
+/// rewrites bias recognition.
+fn learn_from_edit(
+    state: &AppState,
+    store: &ov_store::Store,
+    before: &str,
+    after: &str,
+) -> Vec<CorrectionRow> {
     if before.is_empty() || before == after {
-        return;
+        return Vec::new();
     }
-    for rule in ov_asr::mine_corrections(before, after) {
-        // Suggestion only. Nothing reaches the dictionary or the correction
-        // pass without an explicit approval in Settings — an unapproved
-        // write would let ordinary editorial rewrites bias recognition.
+    let mined = ov_asr::mine_corrections(before, after);
+    for rule in &mined {
         let _ = store.upsert_correction(&state.account_id, &rule.heard, &rule.meant);
     }
+    let known = store
+        .list_corrections(&state.account_id, None)
+        .unwrap_or_default();
+    offers_for(&mined, known)
+}
+
+/// Of the fixes just mined from an edit, the ones to offer: still only a
+/// suggestion (not already approved, not dismissed) and safe to apply
+/// automatically. A fix that is too ambiguous to ever auto-apply is not
+/// offered, because "Always" would be a promise the app cannot keep.
+fn offers_for(mined: &[ov_asr::MinedRule], known: Vec<ov_store::Correction>) -> Vec<CorrectionRow> {
+    known
+        .into_iter()
+        .filter(|c| c.status == ov_store::CorrectionStatus::Suggested)
+        .filter(|c| {
+            mined
+                .iter()
+                .any(|m| m.heard.trim().to_lowercase() == c.heard && m.meant.trim() == c.meant)
+        })
+        .filter(|c| ov_asr::is_auto_applicable(&c.heard, &c.meant))
+        .map(|c| CorrectionRow {
+            auto_applicable: true,
+            id: c.id,
+            heard: c.heard,
+            meant: c.meant,
+            hits: c.hits,
+            status: c.status.as_str().to_string(),
+        })
+        .collect()
 }
 
 /// Delete a recording: DB row (cascades) AND its audio directory.
@@ -503,7 +547,9 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
         "polish_model_running": state.polish.model().to_string(),
         "ollama_available": ollama_available,
         "rewrite_model": crate::rewrite::model_setting(&store, &state.account_id),
-        "rewrite_available": rewrite_key_present,
+        "rewrite_key_present": rewrite_key_present,
+        "rewrite_enabled": crate::rewrite::rewrite_enabled(&store, &state.account_id),
+        "default_level": crate::rewrite::default_level(&store, &state.account_id).as_str(),
         // Every host this app may talk to, and what goes there.
         "network": [
             { "host": "127.0.0.1:11434", "what": "Ollama on this Mac: transcript text, for Clean" },
@@ -573,6 +619,13 @@ pub fn validate_setting(key: &str, value: &str) -> Result<String, String> {
             }
             Ok(value.to_string())
         }
+        "default_level" => crate::rewrite::Level::parse(value)
+            .map(|level| level.as_str().to_string())
+            .ok_or_else(|| "the level must be as_spoken, clean or rewrite".to_string()),
+        "rewrite_enabled" => match value {
+            "true" | "false" => Ok(value.to_string()),
+            _ => Err("rewrite_enabled must be true or false".into()),
+        },
         "rewrite_model" => {
             if value.starts_with("claude-") && ov_polish::rewrite::is_valid_model_id(value) {
                 Ok(value.to_string())
@@ -615,6 +668,19 @@ mod setting_tests {
         ] {
             assert_eq!(validate_setting("polish_model", model).unwrap(), model);
         }
+    }
+
+    #[test]
+    fn the_level_and_the_rewrite_switch_take_only_their_own_values() {
+        for level in ["as_spoken", "clean", "rewrite"] {
+            assert_eq!(validate_setting("default_level", level).unwrap(), level);
+        }
+        assert!(validate_setting("default_level", "polished").is_err());
+        assert_eq!(
+            validate_setting("rewrite_enabled", "false").unwrap(),
+            "false"
+        );
+        assert!(validate_setting("rewrite_enabled", "off").is_err());
     }
 
     #[test]
@@ -664,7 +730,9 @@ mod setting_tests {
 
 #[tauri::command]
 pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
-    const ALLOWED: [&str; 7] = [
+    const ALLOWED: [&str; 9] = [
+        "default_level",
+        "rewrite_enabled",
         "rewrite_model",
         "insert_threshold_secs",
         "audio_retention_days",
@@ -682,6 +750,12 @@ pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), 
     store
         .set_setting(&state.account_id, &key, &value)
         .map_err(|e| e.to_string())?;
+    // Clean is made for every take so it is there in the window, whatever
+    // the standing level. The old on/off switch is no longer shown; picking
+    // a level turns it back on.
+    if key == "default_level" {
+        let _ = store.set_setting(&state.account_id, "polish_enabled", "true");
+    }
     if key == "asr_engine" || key == "polish_model" || key == "polish_keepalive_min" {
         let _ = app.emit("ov://notice", "Model change applies on next launch");
     }
@@ -748,5 +822,61 @@ pub fn ui_review_insert(app: AppHandle, text: String) -> Result<(), String> {
 pub fn ui_hud_interactive(app: AppHandle, interactive: bool) {
     if let Some(w) = app.get_webview_window("hud") {
         let _ = w.set_ignore_cursor_events(!interactive);
+    }
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::offers_for;
+    use ov_store::Store;
+
+    fn mined(heard: &str, meant: &str) -> ov_asr::MinedRule {
+        ov_asr::MinedRule {
+            heard: heard.into(),
+            meant: meant.into(),
+        }
+    }
+
+    /// Fixing a product name in the sheet offers "Always" for that fix, and
+    /// only while it is still an open suggestion.
+    #[test]
+    fn a_word_fix_is_offered_until_it_is_answered() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_default_account().unwrap().id;
+        let rules = ov_asr::mine_corrections(
+            "we shipped it with cloud code yesterday",
+            "we shipped it with Claude Code yesterday",
+        );
+        assert!(!rules.is_empty(), "the edit is a word fix");
+        for rule in &rules {
+            store
+                .upsert_correction(&account, &rule.heard, &rule.meant)
+                .unwrap();
+        }
+        let offered = offers_for(&rules, store.list_corrections(&account, None).unwrap());
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].meant, "Claude Code");
+        assert_eq!(offered[0].status, "suggested");
+
+        // "Always": approved, so it is not offered again.
+        store
+            .set_correction_status(
+                &account,
+                &offered[0].id,
+                ov_store::CorrectionStatus::Approved,
+            )
+            .unwrap();
+        assert!(offers_for(&rules, store.list_corrections(&account, None).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn fixes_from_other_edits_are_not_offered() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_default_account().unwrap().id;
+        store
+            .upsert_correction(&account, "only voice", "OnlyVoice")
+            .unwrap();
+        let this_edit = [mined("cloud code", "Claude Code")];
+        assert!(offers_for(&this_edit, store.list_corrections(&account, None).unwrap()).is_empty());
     }
 }

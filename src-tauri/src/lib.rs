@@ -10,6 +10,7 @@
 //! crate performs no network I/O at all.
 
 mod discard;
+mod demo;
 mod pipeline;
 mod rewrite;
 mod state;
@@ -32,7 +33,7 @@ const HOLD_THRESHOLD_MS: u128 = 600;
 
 fn stop_kind(shifted: bool) -> pipeline::Stop {
     if shifted {
-        pipeline::Stop::Rewrite
+        pipeline::Stop::Shifted
     } else {
         pipeline::Stop::Normal
     }
@@ -85,6 +86,10 @@ pub fn run() {
                             if state.is_recording() && state.press_elapsed_ms() > HOLD_THRESHOLD_MS
                             {
                                 pipeline::stop_and_process(app.clone(), stop_kind(shifted));
+                            } else if state.is_recording() {
+                                // A tap: the take runs on until the hotkey
+                                // is pressed again. The pill says so.
+                                let _ = app.emit("ov://hands-free", ());
                             }
                         }
                     }
@@ -129,7 +134,7 @@ pub fn run() {
 
             // Ask for the Accessibility permission up front (one prompt);
             // insertion degrades to clipboard until granted.
-            if !ov_mac::accessibility_trusted() {
+            if !ov_mac::accessibility_trusted() && state::demo_dir().is_none() {
                 ov_mac::prompt_accessibility();
             }
 
@@ -172,11 +177,9 @@ pub fn run() {
                 if let Some(state) = warm_handle.try_state::<AppState>() {
                     // Polish switched off means no request at all, warm-up
                     // included.
-                    if pipeline::polish_enabled(&state)
-                        && state.polish.available()
-                        && state.polish.warm()
-                    {
-                        let _ = warm_handle.emit("ov://notice", "Polish model ready");
+                    // Quietly: nobody needs to be told the model is warm.
+                    if pipeline::polish_enabled(&state) && state.polish.available() {
+                        let _ = state.polish.warm();
                     }
                 }
             });
@@ -250,8 +253,19 @@ pub fn run() {
                 });
             }
 
-            app.global_shortcut().register(HOTKEY)?;
-            app.global_shortcut().register(REWRITE_HOTKEY)?;
+            // Another app (or a second copy of this one) may hold the
+            // hotkey. That must not stop the app from opening: the menu
+            // still records, and the window says what is wrong.
+            demo::snapshot_then_quit_if_asked(app.handle());
+            for hotkey in [HOTKEY, REWRITE_HOTKEY] {
+                if app.global_shortcut().register(hotkey).is_err() {
+                    let _ = app.emit(
+                        "ov://notice",
+                        "⌥ Space is in use by another app. Use the menu bar icon to record.",
+                    );
+                    break;
+                }
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

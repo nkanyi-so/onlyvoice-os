@@ -1,0 +1,249 @@
+/* Settings: one column of plain rows. Engineering detail sits behind
+   "Advanced". */
+.settings {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 40px 24px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+}
+
+.settings h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.settings section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings section.gapped {
+  gap: 12px;
+}
+
+.settings h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.settings section.gapped h2 {
+  margin: 0;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.row:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.row-label {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.row-label small,
+.sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.here {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.keycap {
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.chip-x {
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  border-radius: 4px;
+}
+
+.chip-add {
+  height: 34px;
+  padding: 0 12px;
+  border: 1px dashed var(--muted);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.chip-input {
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  min-width: 160px;
+}
+
+.learned {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.learned-head {
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.learned-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.learned-row > .pair {
+  flex: 1 1 240px;
+}
+
+.learned-row s {
+  color: var(--muted);
+}
+
+.learned-row .times {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.learned-row .btn {
+  height: 34px;
+}
+
+.auto {
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.advanced {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.advanced > summary {
+  cursor: pointer;
+  padding: 6px 0;
+  border-radius: 4px;
+}
+
+.advanced p {
+  margin: 8px 0 0;
+  line-height: 1.6;
+}
+
+.advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 16px;
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.field input {
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  min-width: 220px;
+}
+
+.hosts {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.hosts th,
+.hosts td {
+  text-align: left;
+  padding: 10px 12px 10px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  font-weight: 400;
+}
+
+.hosts th {
+  color: var(--muted);
+}
+
+.hosts td:first-child {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+}

@@ -22,16 +22,85 @@ use crate::sync::LockExt;
 /// How much the app changes the speaker's words for one take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
+    /// The transcript, untouched.
+    AsSpoken,
     /// The local polish. Nothing leaves this Mac.
     Clean,
     /// Clean, plus a rewrite by the hosted model.
     Rewrite,
 }
 
-/// Whether the take being captured right now was asked to be a Rewrite.
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::AsSpoken => "as_spoken",
+            Level::Clean => "clean",
+            Level::Rewrite => "rewrite",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "as_spoken" => Level::AsSpoken,
+            "clean" => Level::Clean,
+            "rewrite" => Level::Rewrite,
+            _ => return None,
+        })
+    }
+}
+
+/// The level one take comes out at.
 ///
-/// A Rewrite sends text off this Mac, so this must never carry from one
-/// take into the next. Every start sets it, whatever started the take, and
+/// `default` is the owner's standing choice. ⇧ with the hotkey picks the
+/// other level for that one take: Rewrite, or Clean when Rewrite is already
+/// the default. With Rewrite turned off, nothing is ever a Rewrite.
+pub fn level_for_take(default: Level, shifted: bool, rewrite_on: bool) -> Level {
+    let wanted = match (shifted, default) {
+        (false, level) => level,
+        (true, Level::Rewrite) => Level::Clean,
+        (true, _) => Level::Rewrite,
+    };
+    if wanted == Level::Rewrite && !rewrite_on {
+        return if default == Level::Rewrite {
+            Level::Clean
+        } else {
+            default
+        };
+    }
+    wanted
+}
+
+/// The owner's standing level. Before this setting existed there was only
+/// "polish on or off"; a stored "off" reads as As spoken.
+pub fn default_level(store: &Store, account_id: &str) -> Level {
+    let get = |key: &str| store.get_setting(account_id, key).ok().flatten();
+    if let Some(level) = get("default_level").and_then(|v| Level::parse(&v)) {
+        return level;
+    }
+    if get("polish_enabled").as_deref() == Some("false") {
+        Level::AsSpoken
+    } else {
+        Level::Clean
+    }
+}
+
+/// Whether the Rewrite level is turned on at all (it is, unless the owner
+/// turned it off in settings). Says nothing about whether a key is saved.
+pub fn rewrite_enabled(store: &Store, account_id: &str) -> bool {
+    store
+        .get_setting(account_id, "rewrite_enabled")
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some("false")
+}
+
+/// Whether the take being captured right now was started or stopped with
+/// ⇧, which asks for the other level for that one take (see
+/// [`level_for_take`]).
+///
+/// That can make a take a Rewrite, which sends text off this Mac, so it
+/// must never carry from one take into the next. Every start sets it, whatever started the take, and
 /// every way a take ends clears it.
 #[derive(Debug, Default)]
 pub struct TakeFlag(std::sync::atomic::AtomicBool);
@@ -295,6 +364,50 @@ mod tests {
         assert!(clean.is_some() && rewrite.is_none());
         assert!(ov_polish::REWRITE_PROMPT_VERSION.starts_with(REWRITE_VERSION_PREFIX));
         assert!(!ov_polish::POLISH_PROMPT_VERSION.starts_with(REWRITE_VERSION_PREFIX));
+    }
+
+    #[test]
+    fn shift_picks_the_other_level_for_one_take() {
+        use Level::*;
+        // No ⇧: the standing choice.
+        assert_eq!(level_for_take(AsSpoken, false, true), AsSpoken);
+        assert_eq!(level_for_take(Clean, false, true), Clean);
+        assert_eq!(level_for_take(Rewrite, false, true), Rewrite);
+        // ⇧: Rewrite, or Clean when Rewrite is the standing choice.
+        assert_eq!(level_for_take(AsSpoken, true, true), Rewrite);
+        assert_eq!(level_for_take(Clean, true, true), Rewrite);
+        assert_eq!(level_for_take(Rewrite, true, true), Clean);
+        // Rewrite turned off: nothing is ever sent.
+        for default in [AsSpoken, Clean, Rewrite] {
+            for shifted in [false, true] {
+                assert_ne!(level_for_take(default, shifted, false), Rewrite);
+            }
+        }
+        assert_eq!(level_for_take(AsSpoken, true, false), AsSpoken);
+        assert_eq!(level_for_take(Rewrite, false, false), Clean);
+    }
+
+    #[test]
+    fn the_standing_level_defaults_to_clean_and_honours_the_old_polish_switch() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_default_account().unwrap().id;
+        assert_eq!(default_level(&store, &account), Level::Clean);
+        assert!(rewrite_enabled(&store, &account));
+        store
+            .set_setting(&account, "polish_enabled", "false")
+            .unwrap();
+        assert_eq!(default_level(&store, &account), Level::AsSpoken);
+        store
+            .set_setting(&account, "default_level", "rewrite")
+            .unwrap();
+        assert_eq!(default_level(&store, &account), Level::Rewrite);
+        store
+            .set_setting(&account, "rewrite_enabled", "false")
+            .unwrap();
+        assert!(!rewrite_enabled(&store, &account));
+        for level in [Level::AsSpoken, Level::Clean, Level::Rewrite] {
+            assert_eq!(Level::parse(level.as_str()), Some(level));
+        }
     }
 
     /// The leak the flag exists to prevent: ⇧ start, discard, then a start

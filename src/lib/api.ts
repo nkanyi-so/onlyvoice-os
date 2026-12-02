@@ -1,0 +1,104 @@
+// Everything the window and the pill ask of the Rust side, in one place.
+import { invoke } from "@tauri-apps/api/core";
+
+export type Take = {
+  id: string;
+  title: string | null;
+  started_at_ms: number;
+  duration_secs: number;
+  status: string;
+  faulted: boolean;
+  audio_deleted: boolean;
+  first_line: string | null;
+  engine: string | null;
+  discarded: boolean;
+  discard_expires_at_ms: number | null;
+};
+
+export type TakeDetail = {
+  row: Take;
+  transcript_id: string | null;
+  transcript: string | null;
+  segments_json: string | null;
+  session_dir: string;
+  polish_id: string | null;
+  polish: string | null;
+  polish_model: string | null;
+  polish_latency_ms: number | null;
+  polish_issues: string | null;
+  rewrite_id: string | null;
+  rewrite: string | null;
+  rewrite_model: string | null;
+  rewrite_issues: string | null;
+};
+
+export type LevelName = "as_spoken" | "clean" | "rewrite";
+
+export type NetworkHost = { host: string; what: string };
+
+export type Settings = {
+  insert_threshold_secs: string;
+  audio_retention_days: string;
+  asr_engine: string;
+  polish_keepalive_min: string;
+  polish_model: string;
+  polish_model_running: string;
+  ollama_available: boolean;
+  default_level: LevelName;
+  rewrite_enabled: boolean;
+  rewrite_key_present: boolean;
+  rewrite_model: string;
+  network: NetworkHost[];
+  hotkey: string;
+};
+
+/** A word fix learned from an edit. */
+export type WordFix = {
+  id: string;
+  heard: string;
+  meant: string;
+  hits: number;
+  status: "suggested" | "approved" | "rejected";
+  auto_applicable: boolean;
+};
+
+export const api = {
+  takes: (search: string, discarded: boolean): Promise<Take[]> =>
+    invoke<Take[]>("ui_list_recordings", {
+      search: search.trim() === "" ? null : search,
+      limit: 300,
+      discarded,
+    }),
+  take: (id: string): Promise<TakeDetail> =>
+    invoke<TakeDetail>("ui_recording_detail", { id }),
+  /** Saving an edit returns the word fixes it could make permanent. */
+  saveSpoken: (transcriptId: string, text: string): Promise<WordFix[]> =>
+    invoke<WordFix[]>("ui_save_transcript_edit", { transcriptId, text }),
+  savePolished: (polishId: string, text: string): Promise<WordFix[]> =>
+    invoke<WordFix[]>("ui_save_polish_edit", { polishId, text }),
+  cleanAgain: (id: string): Promise<void> => invoke("ui_repolish", { id }),
+  rewrite: (id: string): Promise<void> => invoke("ui_rewrite", { id }),
+  transcribeAgain: (id: string): Promise<void> =>
+    invoke("ui_retranscribe", { id }),
+  remove: (id: string): Promise<void> => invoke("ui_delete_recording", { id }),
+  bringBack: (id: string): Promise<void> =>
+    invoke("ui_recover_discarded", { id }),
+  insert: (text: string): Promise<void> => invoke("ui_review_insert", { text }),
+  copy: (text: string): Promise<void> => invoke("ui_copy", { text }),
+  settings: (): Promise<Settings> => invoke<Settings>("ui_get_settings"),
+  set: (key: string, value: string): Promise<void> =>
+    invoke("ui_set_setting", { key, value }),
+  words: (): Promise<string[]> => invoke<string[]>("ui_dictionary"),
+  addWord: (phrase: string): Promise<void> =>
+    invoke("ui_dictionary_add", { phrase }),
+  removeWord: (phrase: string): Promise<void> =>
+    invoke("ui_dictionary_remove", { phrase }),
+  wordFixes: (): Promise<WordFix[]> => invoke<WordFix[]>("ui_corrections"),
+  setWordFix: (id: string, status: WordFix["status"]): Promise<void> =>
+    invoke("ui_set_correction", { id, status }),
+  learnFromHistory: (): Promise<[number, number]> =>
+    invoke<[number, number]>("ui_learn_from_history"),
+  saveKey: (key: string): Promise<void> =>
+    invoke("ui_rewrite_key_set", { key }),
+  removeKey: (): Promise<void> => invoke("ui_rewrite_key_clear"),
+};

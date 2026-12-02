@@ -63,7 +63,7 @@ pub struct AppState {
     pub hud_fault: std::sync::atomic::AtomicBool,
     sleep_observer: Mutex<Option<ov_mac::SleepObserver>>,
     /// The Rewrite API key. Not read here: the Keychain is asked the first
-    /// time a Rewrite is wanted.
+    /// time a Rewrite is wanted or settings are opened.
     pub rewrite_key: crate::rewrite::RewriteKey,
     /// Whether the take being captured was asked to be a Rewrite.
     pub take_rewrite: crate::rewrite::TakeFlag,
@@ -149,7 +149,10 @@ impl AppState {
             review_target: Mutex::new(None),
             hud_fault: std::sync::atomic::AtomicBool::new(false),
             sleep_observer: Mutex::new(None),
-            rewrite_key: {
+            rewrite_key: if demo_dir().is_some() {
+                // A demo never touches the Keychain or the key file.
+                crate::rewrite::RewriteKey::new(Box::new(ov_mac::MemorySecrets::default()))
+            } else {
                 let key = crate::rewrite::RewriteKey::new(Box::new(ov_mac::Keychain));
                 match std::env::var_os("HOME") {
                     Some(home) => key.with_legacy_file(
@@ -201,7 +204,22 @@ impl AppState {
     }
 }
 
+/// Set to a folder to run the app as a demo: it keeps its database there
+/// instead of the real one, holds the Rewrite key in memory instead of the
+/// Keychain, and does not ask for permissions. Used to take the README's
+/// screenshots without showing anyone's real words.
+pub const DEMO_DIR_VAR: &str = "ONLYVOICE_DEMO_DIR";
+
+pub fn demo_dir() -> Option<PathBuf> {
+    std::env::var_os(DEMO_DIR_VAR)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = demo_dir() {
+        return dir;
+    }
     // NOTE: deliberately NOT "…/Application Support/OnlyVoice" — the macOS
     // filesystem is case-insensitive and that path is the same directory as
     // the retired Electron app's "onlyvoice" data dir. This app owns its own

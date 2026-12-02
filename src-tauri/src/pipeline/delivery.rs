@@ -62,6 +62,17 @@ fn open_review(app: &AppHandle, recording_id: &str, target: Option<FrontmostApp>
     let state = app.state::<AppState>();
     let target_name = target.as_ref().map(|t| t.name.clone());
     *state.review_target.lock_safe() = target;
+    let duration_secs = state
+        .store
+        .lock_safe()
+        .get_recording(&state.account_id, recording_id)
+        .map(|r| r.duration_secs)
+        .unwrap_or(0.0);
+    // The pill: "Ready to read 5:12".
+    let _ = app.emit(
+        "ov://ready",
+        serde_json::json!({ "duration_secs": duration_secs }),
+    );
     let _ = app.emit(
         "ov://open-review",
         serde_json::json!({ "recording_id": recording_id, "target_name": target_name }),
@@ -298,7 +309,12 @@ pub fn process_session(
             // transcript itself is never rewritten.
             let mut delivery_text = ov_asr::strip_disfluencies(&result.text);
             let mut retry_in_background = false;
-            if polish_enabled(&state) && state.polish.available() {
+            if level == Level::AsSpoken {
+                // Exactly what was said. Clean is still made afterwards, off
+                // the insert path, so it is there in the window.
+                delivery_text = result.text.clone();
+                retry_in_background = true;
+            } else if polish_enabled(&state) && state.polish.available() {
                 let _ = app.emit("ov://state", "polishing");
                 match ov_polish::polish_with_deadline(
                     &state.polish,
@@ -314,7 +330,7 @@ pub fn process_session(
                             let _ = app.emit(
                                 "ov://notice",
                                 format!(
-                                    "Polish held back ({}) — raw transcript used",
+                                    "Clean was set aside ({}). Your words went in as spoken.",
                                     friendly_issues(&outcome.issues)
                                 ),
                             );
