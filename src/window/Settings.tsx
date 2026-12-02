@@ -244,8 +244,25 @@ export function SettingsView({
           <span className="here">This Mac, always</span>
         </div>
         <div className="row">
-          <span className="row-label">Clean</span>
-          <span className="here">This Mac</span>
+          <span className="row-label">
+            Clean
+            {settings.polish_enabled === "false" && (
+              <small>
+                Turned off, so takes come out as spoken and nothing is cleaned
+                up.
+              </small>
+            )}
+          </span>
+          {settings.polish_enabled === "false" ? (
+            <button
+              className="btn"
+              onClick={() => set("polish_enabled", "true")}
+            >
+              Turn on
+            </button>
+          ) : (
+            <span className="here">This Mac</span>
+          )}
         </div>
         <div className="row">
           <span className="row-label">

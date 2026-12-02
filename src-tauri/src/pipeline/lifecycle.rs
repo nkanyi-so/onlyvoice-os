@@ -410,10 +410,14 @@ fn take_level(state: &AppState, shifted: bool) -> Level {
     // never read on the way into a recording.
     let no_key = state.rewrite_key.known_present() == Some(false);
     let store = state.store.lock_safe();
-    crate::rewrite::level_for_take(
+    let level = crate::rewrite::level_for_take(
         crate::rewrite::default_level(&store, &state.account_id),
         shifted,
         !no_key && crate::rewrite::rewrite_enabled(&store, &state.account_id),
+    );
+    crate::rewrite::without_clean_if_off(
+        level,
+        crate::rewrite::clean_enabled(&store, &state.account_id),
     )
 }
 

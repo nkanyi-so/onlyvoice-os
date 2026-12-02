@@ -232,8 +232,8 @@ function TakeSheet({
   // owner has started typing again.
   const typedRef = useRef(0);
   const settle = useCallback(async (): Promise<void> => {
-    await flush();
     const typedAtStart = typedRef.current;
+    await flush();
     const pairs = Object.entries(beforeRef.current);
     beforeRef.current = {};
     for (const [id, before] of pairs) {

@@ -162,8 +162,12 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
             .filter(|s| !s.is_empty()),
         rewrite_id: rewrite.as_ref().map(|p| p.id.clone()),
         // A stored rewrite proves a send too (takes from before the mark).
-        rewrite_sent: rewrite.is_some()
-            || crate::rewrite::was_sent(&store, &state.account_id, &rec.id),
+        rewrite_sent: crate::rewrite::shows_as_sent(
+            &store,
+            &state.account_id,
+            &rec.id,
+            rewrite.is_some(),
+        ),
         rewrite: rewrite
             .as_ref()
             .map(|p| p.edited_text.clone().unwrap_or_else(|| p.text.clone())),
@@ -242,10 +246,19 @@ pub fn ui_rewrite(app: AppHandle, id: String) -> Result<(), String> {
             "ov://rewrite",
             serde_json::json!({ "recording_id": id, "state": "start" }),
         );
-        let result =
-            crate::pipeline::rewrite_and_store(&state, &id, &Some(transcript_id), &raw, None);
+        let result = crate::pipeline::rewrite_and_store(
+            &handle,
+            &state,
+            &id,
+            &Some(transcript_id),
+            &raw,
+            None,
+        );
         if let crate::rewrite::Attempt::Unavailable(why) = &result {
-            let _ = handle.emit("ov://notice", format!("{why} — Clean used"));
+            let _ = handle.emit(
+                "ov://notice",
+                format!("{why} — {}", crate::pipeline::fallback_note(&state)),
+            );
         }
         let _ = handle.emit(
             "ov://rewrite",

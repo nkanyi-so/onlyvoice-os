@@ -47,6 +47,8 @@ export type Settings = {
   polish_model_running: string;
   ollama_available: boolean;
   default_level: LevelName;
+  /** "false" only where an earlier version's switch left the clean-up off. */
+  polish_enabled: string;
   rewrite_enabled: boolean;
   /** null: not known yet (the Keychain is only read when settings is open). */
   rewrite_key_present: boolean | null;
