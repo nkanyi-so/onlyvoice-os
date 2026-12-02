@@ -11,6 +11,7 @@ use ov_mac::{frontmost_app, insert_text, FrontmostApp, InsertMethod, MacError};
 use ov_store::RecordingStatus;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::discard;
 use crate::state::{AppState, EngineSlot};
 
 /// How long a transcription job will wait for the engine loader before
@@ -225,8 +226,12 @@ pub fn start_recording(app: AppHandle) {
                 );
             }
             *state.pressed_at.lock().unwrap() = Some(Instant::now());
+            *state.take_started_at.lock().unwrap() = Some(Instant::now());
+            *state.paused_since.lock().unwrap() = None;
+            *state.discard_armed_at.lock().unwrap() = None;
             *slot = Some(recorder);
             drop(slot);
+            sync_recording_controls(&app);
             state
                 .hud_fault
                 .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -269,20 +274,35 @@ pub fn start_recording(app: AppHandle) {
             // Watchdog: if the recorder faults on its own (device gone, disk
             // critical), finish the bookkeeping even without a user stop.
             let watch = app.clone();
+            let watched_id = recording_id.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 let state = watch.state::<AppState>();
-                let finished = state
-                    .recorder
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|r| r.is_finished())
-                    .unwrap_or(true);
+                // This watchdog belongs to one take; after a restart a newer
+                // take has its own.
+                let finished = match state.recorder.lock().unwrap().as_ref() {
+                    Some(r) if r.recording_id() == watched_id => r.is_finished(),
+                    Some(_) => return,
+                    None => true,
+                };
                 if finished {
                     if state.is_recording() {
                         stop_and_process(watch.clone(), false);
                     }
+                    return;
+                }
+                // A take left paused must not hold the microphone open
+                // indefinitely: finish it with what was captured. Forced to
+                // review — text must not be pasted, unprompted, into
+                // whatever app happens to be in front five minutes later.
+                let paused_too_long = state
+                    .paused_since
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|t| t.elapsed() >= MAX_PAUSE);
+                if paused_too_long {
+                    let _ = watch.emit("ov://notice", "Paused for 5 minutes — recording saved");
+                    stop_and_process(watch.clone(), true);
                     return;
                 }
             });
@@ -314,12 +334,287 @@ pub fn stop_for_quit(app: &AppHandle) {
     }
 }
 
+// ── while-recording controls: discard and restart ──────────────────────────
+
+/// Shortcuts that exist only while a take is being captured, so they are
+/// never taken from other apps the rest of the time. Esc is registered both
+/// bare and with ⌥ because ⌥ is physically down during hold-to-talk.
+pub const DISCARD_KEYS: [&str; 2] = ["Escape", "alt+Escape"];
+pub const RESTART_KEY: &str = "alt+Backspace";
+pub const PAUSE_KEY: &str = "alt+KeyP";
+/// A paused take is finished automatically after this long.
+const MAX_PAUSE: Duration = Duration::from_secs(5 * 60);
+
+/// Pause or resume the live take (⌥P). While paused nothing is recorded;
+/// stopping finishes the take with what was captured.
+pub fn toggle_pause(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let slot = state.recorder.lock().unwrap();
+    let Some(recorder) = slot.as_ref() else {
+        return;
+    };
+    let now_paused = !recorder.is_paused();
+    recorder.set_paused(now_paused);
+    *state.paused_since.lock().unwrap() = now_paused.then(Instant::now);
+    drop(slot);
+    let _ = app.emit("ov://paused", now_paused);
+}
+
+/// Bring the OS registration of the while-recording shortcuts in line with
+/// whether a take is live. Runs off-thread (registration hops to the main
+/// thread, and callers include the shortcut handler itself) and reads the
+/// live state under a lock, so overlapping calls settle on the right answer
+/// in any order.
+pub fn sync_recording_controls(app: &AppHandle) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let mut registered = state.controls_registered.lock().unwrap();
+        let want = state.is_recording();
+        if want == *registered {
+            return;
+        }
+        let shortcuts = app.global_shortcut();
+        for key in DISCARD_KEYS.iter().copied().chain([RESTART_KEY, PAUSE_KEY]) {
+            // Best-effort per key: one that another app already owns must
+            // not cost the others.
+            let _ = if want {
+                shortcuts.register(key)
+            } else {
+                shortcuts.unregister(key)
+            };
+        }
+        *registered = want;
+    });
+}
+
+/// Throw the live take away (Esc), or throw it away and begin a fresh one
+/// (⌥⌫). Nothing is transcribed or inserted. The audio stays on disk and
+/// the take stays recoverable for `discard::GRACE_MS` — see `discard`.
+pub fn discard_recording(app: AppHandle, restart: bool) {
+    let state = app.state::<AppState>();
+    let Some(recorded) = state.take_started_at.lock().unwrap().map(|t| t.elapsed()) else {
+        return;
+    };
+    {
+        let mut armed = state.discard_armed_at.lock().unwrap();
+        match discard::decide_press(recorded, armed.map(|t| t.elapsed())) {
+            discard::Press::Discard => *armed = None,
+            discard::Press::Ignore => return,
+            discard::Press::AskAgain => {
+                *armed = Some(Instant::now());
+                let mins = (recorded.as_secs() / 60).max(1);
+                let _ = app.emit(
+                    "ov://notice",
+                    format!("Press again to discard this {mins} min recording"),
+                );
+                return;
+            }
+        }
+    }
+    let Some(recorder) = state.recorder.lock().unwrap().take() else {
+        return;
+    };
+    // A restart keeps the original keypress time: in hold-to-talk the key is
+    // still down, and its release must stop the new take.
+    let held_since = state.pressed_at.lock().unwrap().take();
+    let key_was_down = state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
+    *state.take_started_at.lock().unwrap() = None;
+    *state.paused_since.lock().unwrap() = None;
+    let seq = state
+        .hud_discard_seq
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    if !restart {
+        sync_recording_controls(&app);
+        let _ = app.emit("ov://state", "discarded");
+        // The pill carries an Undo button for a few seconds.
+        if let Some(w) = app.get_webview_window("hud") {
+            let _ = w.set_ignore_cursor_events(false);
+        }
+    }
+
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        match recorder.stop() {
+            Ok(summary) => {
+                {
+                    let store = state.store.lock().unwrap();
+                    // `Done` with no transcript: launch reconciliation only
+                    // picks up non-terminal rows, so a discarded take is
+                    // never transcribed behind the user's back.
+                    let _ = store.finish_recording(
+                        &state.account_id,
+                        &summary.recording_id,
+                        ov_store::Store::now_ms(),
+                        summary.duration_secs,
+                        summary.faulted,
+                        RecordingStatus::Done,
+                    );
+                    let _ = discard::mark(
+                        &store,
+                        &state.account_id,
+                        &summary.recording_id,
+                        ov_store::Store::now_ms(),
+                    );
+                }
+                let _ = app.emit(
+                    "ov://discarded",
+                    serde_json::json!({ "recording_id": summary.recording_id }),
+                );
+            }
+            Err(e) => {
+                let _ = app.emit("ov://notice", format!("Stop failed ({e}) — audio is on disk"));
+            }
+        }
+        let _ = app.emit("ov://history-changed", ());
+        purge_expired_discards(&app);
+
+        if restart {
+            // Sequential on purpose: the old capture is fully closed before
+            // the microphone is opened again.
+            start_recording(app.clone());
+            // Settle the shortcuts whatever happened: if the new take could
+            // not start, Esc and friends must be handed back to other apps.
+            sync_recording_controls(&app);
+            if state.is_recording() {
+                if let Some(held_since) = held_since {
+                    *state.pressed_at.lock().unwrap() = Some(held_since);
+                }
+                // Hold-to-talk, and the key came up while the old take was
+                // closing: that release found nothing to stop, so honour it
+                // now rather than record with nobody holding the key.
+                let released_meanwhile = key_was_down
+                    && !state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
+                if released_meanwhile {
+                    stop_and_process(app.clone(), false);
+                }
+            } else {
+                let _ = app.emit("ov://state", "idle");
+                hud_hide(&app);
+            }
+            return;
+        }
+
+        std::thread::sleep(Duration::from_secs(5));
+        let state = app.state::<AppState>();
+        let superseded =
+            state.hud_discard_seq.load(std::sync::atomic::Ordering::SeqCst) != seq;
+        if !superseded
+            && !state.is_recording()
+            && !state.hud_fault.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Some(w) = app.get_webview_window("hud") {
+                let _ = w.set_ignore_cursor_events(true);
+            }
+            hud_hide(&app);
+        }
+    });
+}
+
+/// Bring a discarded take back: transcribe it and open it in review. Never
+/// inserts — the cursor has moved on since the take was thrown away.
+pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let rec = {
+        let store = state.store.lock().unwrap();
+        let rec = store
+            .get_recording(&state.account_id, &recording_id)
+            .map_err(|e| e.to_string())?;
+        if !discard::unmark(&store, &state.account_id, &recording_id).map_err(|e| e.to_string())? {
+            return Err("that recording isn't discarded".into());
+        }
+        store
+            .set_recording_status(&state.account_id, &recording_id, RecordingStatus::Transcribing)
+            .map_err(|e| e.to_string())?;
+        rec
+    };
+    // Supersede the pending "hide the pill" timer of the discard.
+    state
+        .hud_discard_seq
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("hud") {
+        let _ = w.set_ignore_cursor_events(true);
+    }
+    // The pill belongs to a live take if there is one.
+    if !state.is_recording() {
+        let _ = app.emit("ov://state", "transcribing");
+    }
+    let _ = app.emit("ov://history-changed", ());
+    std::thread::spawn(move || {
+        process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, true, true);
+        if !app.state::<AppState>().is_recording() {
+            let _ = app.emit("ov://state", "idle");
+        }
+        let _ = app.emit("ov://history-changed", ());
+        std::thread::sleep(Duration::from_millis(1400));
+        let state = app.state::<AppState>();
+        if !state.is_recording() && !state.hud_fault.load(std::sync::atomic::Ordering::SeqCst) {
+            hud_hide(&app);
+        }
+    });
+    Ok(())
+}
+
+/// Delete discarded takes whose grace window has passed: audio directory,
+/// recording row, and the discard mark. Runs at launch and after each
+/// discard. A take that cannot be deleted now stays marked and is retried.
+pub fn purge_expired_discards(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let expired = {
+        let store = state.store.lock().unwrap();
+        discard::expired(&discard::load(&store, &state.account_id), ov_store::Store::now_ms())
+    };
+    for id in expired {
+        if state.live_recording_id().as_deref() == Some(id.as_str()) {
+            continue;
+        }
+        // Everything is re-checked under the store lock, which is held
+        // through the delete: a recover or re-transcribe that began since
+        // the snapshot has already unmarked the take (under this same lock)
+        // and must find its audio intact.
+        let store = state.store.lock().unwrap();
+        let now = ov_store::Store::now_ms();
+        let still_expired = discard::expired(&discard::load(&store, &state.account_id), now)
+            .contains(&id);
+        if !still_expired {
+            continue;
+        }
+        let purgeable = discard::is_recording_id(&id)
+            && store
+                .get_recording(&state.account_id, &id)
+                .is_ok_and(|r| r.status == RecordingStatus::Done)
+            && store
+                .transcripts_for(&state.account_id, &id)
+                .is_ok_and(|ts| ts.is_empty());
+        if !purgeable {
+            // Not a thrown-away take as this module makes them (a mark
+            // edited in from outside, or a take that has since been
+            // transcribed): drop the mark and delete nothing.
+            let _ = discard::unmark(&store, &state.account_id, &id);
+            continue;
+        }
+        let dir = state.recordings_dir.join(&id);
+        if dir.exists() && std::fs::remove_dir_all(&dir).is_err() {
+            continue; // stays marked; retried on the next purge
+        }
+        let _ = store.delete_recording(&state.account_id, &id);
+        let _ = discard::unmark(&store, &state.account_id, &id);
+    }
+}
+
 pub fn stop_and_process(app: AppHandle, force_review: bool) {
     let state = app.state::<AppState>();
     let Some(recorder) = state.recorder.lock().unwrap().take() else {
         return;
     };
     *state.pressed_at.lock().unwrap() = None;
+    *state.take_started_at.lock().unwrap() = None;
+    *state.paused_since.lock().unwrap() = None;
+    sync_recording_controls(&app);
     // Capture the insertion target BEFORE anything else: the frontmost app
     // is where the user was dictating.
     let target = frontmost_app();
@@ -537,6 +832,10 @@ pub fn process_session(
     // The Title action always runs in the background — nobody waits on
     // metadata. All of this keeps DECISIONS #10: raw always ships.
     let transcript_id = transcript_row.as_ref().map(|t| t.id.clone());
+    if deliver && result.text.trim().is_empty() {
+        // Otherwise the pill just says "Saved" and nothing appears anywhere.
+        let _ = app.emit("ov://notice", "Didn't catch any speech — nothing to insert");
+    }
     let route = if !deliver || result.text.is_empty() {
         None
     } else {
@@ -568,7 +867,10 @@ pub fn process_session(
         }
         Some((route, now_front)) => {
             // Insert/Clipboard: one short-deadline polish attempt inline.
-            let mut delivery_text = result.text.clone();
+            // The fallback (polish off, slow, or held back) is the stored
+            // transcript minus hesitation sounds and stutters — the stored
+            // transcript itself is never rewritten.
+            let mut delivery_text = ov_asr::strip_disfluencies(&result.text);
             let mut retry_in_background = false;
             if polish_enabled(&state) && state.polish.available() {
                 let _ = app.emit("ov://state", "polishing");
@@ -741,7 +1043,18 @@ fn polish_in_background(
                 "ov://polish",
                 serde_json::json!({ "recording_id": recording_id, "state": "start" }),
             );
-            let outcome_state = match ov_polish::polish(&state.polish, &raw, &dictionary) {
+            // A held-back polish gets one more attempt: off the delivery path
+            // there is time, and the model's second pass often clears the gate.
+            let attempt = ov_polish::polish(&state.polish, &raw, &dictionary).map(|first| {
+                if first.issues.is_empty() {
+                    return first;
+                }
+                match ov_polish::polish(&state.polish, &raw, &dictionary) {
+                    Ok(second) if second.issues.is_empty() => second,
+                    _ => first,
+                }
+            });
+            let outcome_state = match attempt {
                 Ok(outcome) => {
                     if outcome.issues.is_empty() {
                         best_text = outcome.text.clone();
@@ -787,7 +1100,7 @@ fn run_title(app: &AppHandle, recording_id: &str, text: &str) {
 }
 
 
-fn polish_enabled(state: &AppState) -> bool {
+pub(crate) fn polish_enabled(state: &AppState) -> bool {
     state
         .store
         .lock()
@@ -903,6 +1216,8 @@ pub fn recover_on_launch(app: AppHandle) {
             }
             process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, false, false);
         }
+
+        purge_expired_discards(&app);
 
         // Retention (DECISIONS #16): audio past its window is deleted from
         // disk; transcripts stay. "0" days means keep forever.

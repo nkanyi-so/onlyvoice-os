@@ -30,6 +30,23 @@ pub struct AppState {
     pub recorder: Mutex<Option<Recorder>>,
     /// When the current recording's starting keypress happened.
     pub pressed_at: Mutex<Option<Instant>>,
+    /// When the current take began capturing. Differs from `pressed_at`
+    /// after a restart, which keeps the original keypress (so releasing a
+    /// held key still stops) but begins a new take.
+    pub take_started_at: Mutex<Option<Instant>>,
+    /// Whether the dictation hotkey is physically down right now.
+    pub hotkey_down: std::sync::atomic::AtomicBool,
+    /// When the live take was paused, if it is paused right now.
+    pub paused_since: Mutex<Option<Instant>>,
+    /// Set by the first discard press on a long take; a second press inside
+    /// the confirmation window discards.
+    pub discard_armed_at: Mutex<Option<Instant>>,
+    /// Whether the while-recording shortcuts (discard, restart) are
+    /// currently registered with the OS.
+    pub controls_registered: Mutex<bool>,
+    /// Bumped on every discard, so a stale "hide the HUD" timer from an
+    /// earlier discard cannot hide a newer one.
+    pub hud_discard_seq: std::sync::atomic::AtomicU64,
     /// The app the user was dictating into when the review window opened —
     /// "Insert into X" re-activates it.
     pub review_target: Mutex<Option<ov_mac::FrontmostApp>>,
@@ -43,6 +60,12 @@ impl AppState {
     pub fn init(app: AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
         let base = data_dir();
         std::fs::create_dir_all(&base)?;
+        // Transcripts and recordings live under here: owner-only, rather
+        // than relying on ~/Library's own permissions.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700));
+        }
         let recordings_dir = base.join("recordings");
         let models_dir = base.join("models");
 
@@ -83,6 +106,9 @@ impl AppState {
             .get_setting(&account.id, "polish_model")
             .ok()
             .flatten()
+            // Re-checked at load: the database can be edited outside the app,
+            // and a cloud-hosted model must never be picked up from it.
+            .and_then(|m| crate::ui::validate_setting("polish_model", &m).ok())
             .unwrap_or_else(|| "qwen3:4b-instruct".to_string());
         let keep_alive_min: u32 = store
             .get_setting(&account.id, "polish_keepalive_min")
@@ -99,6 +125,12 @@ impl AppState {
             polish: OllamaClient::new(&polish_model, keep_alive_min),
             recorder: Mutex::new(None),
             pressed_at: Mutex::new(None),
+            take_started_at: Mutex::new(None),
+            hotkey_down: std::sync::atomic::AtomicBool::new(false),
+            paused_since: Mutex::new(None),
+            discard_armed_at: Mutex::new(None),
+            controls_registered: Mutex::new(false),
+            hud_discard_seq: std::sync::atomic::AtomicU64::new(0),
             review_target: Mutex::new(None),
             hud_fault: std::sync::atomic::AtomicBool::new(false),
             sleep_observer: Mutex::new(None),
