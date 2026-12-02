@@ -1,42 +1,117 @@
 # OnlyVoice
 
-Local-first voice dictation for macOS. Hold `⌥Space`, speak, release — polished
-text lands at your cursor in any app. **Audio never leaves this Mac**: capture,
-transcription (Whisper large-v3-turbo / Parakeet TDT v3, on-device), and
-storage are all local, and a recording is written durably to disk before
-anything else is attempted.
+Voice dictation for macOS that stays on your Mac. Hold `⌥ Space`, speak, let
+go: your words land at the cursor in whatever app you were typing in. A long
+take opens in a window first, so you can read it before sending it anywhere.
 
-Personal tool, built deliberately. The product spec lives in [SPEC.md](SPEC.md),
-every make-or-break decision in [DECISIONS.md](DECISIONS.md), the machine-checkable
-definition of done in [VERIFY.md](VERIFY.md), and the landscape research that
-shaped it all in [docs/RESEARCH.md](docs/RESEARCH.md).
+Recording, transcription and storage all happen on this machine. Audio is
+written to disk as you speak, so a crash or a force-quit loses a few seconds
+at most, never the take. Audio never leaves the Mac.
+
+![The main window: a list of takes and one sheet with the text](docs/screenshots/main-light.png)
+
+![The pill in each of its states](docs/screenshots/pill-states.png)
+
+The pictures are taken from the running app on made-up sample takes.
+
+## The three levels
+
+Every take can be read at three levels, picked with the dial above the text.
+
+| Level | What it is | Where it runs |
+|---|---|---|
+| As spoken | The transcript, exactly as heard | This Mac |
+| Clean | Fillers and false starts removed, punctuation fixed | This Mac (Ollama) |
+| Rewrite | Restructured and tightened by a stronger model | Anthropic's API, text only |
+
+Rewrite is the one thing that uses the network. It sends the text of one
+take, never audio, and only when you ask: hold `⇧` with the hotkey, press
+"Rewrite this take" in the window, or make Rewrite the default in settings.
+It needs your own Anthropic API key, kept in the macOS Keychain. Without a
+key, or with Rewrite switched off, nothing is sent and Clean is used. Each
+rewrite is checked before it is used; one that fails the check is set aside
+and the take stays at Clean.
+
+## What you need
+
+- An Apple-silicon Mac on macOS 14 or later.
+- [Rust](https://rustup.rs) 1.88 and Node 20, to build it.
+- [Ollama](https://ollama.com) with one small model, for Clean:
+  `ollama pull qwen3:4b-instruct`. Without Ollama the app still works; takes
+  come out As spoken.
+- About 1.2 GB of disk for the speech models.
+- Optional: an Anthropic API key, for Rewrite. Paste it under
+  Settings → Advanced.
+
+On first run macOS asks for the microphone and for Accessibility (needed to
+paste into other apps). Without Accessibility the text is left on the
+clipboard instead.
+
+## From a clean checkout
+
+```sh
+git clone <this repository> && cd onlyvoice-os
+npm install
+
+# 1. Get the speech models (checksums are verified after download).
+cargo build --release -p ov-bench
+./target/release/ov_bench \
+  --models-dir "$HOME/Library/Application Support/com.onlyvoice.app/models" \
+  --download
+
+# 2. Get the local model for Clean.
+ollama pull qwen3:4b-instruct
+
+# 3. Run it.
+npm run tauri dev
+```
+
+The app lives in the menu bar. `⌥ Space` held is hold-to-talk; tapped, it
+starts a take that runs until you tap again. `Esc` discards a take (it can be
+brought back for a day).
+
+To build the app bundle: `npm run tauri build`.
+
+## Checks
+
+```sh
+cargo test --workspace     # includes a real kill -9 recovery test
+cargo clippy --workspace --all-targets -- -D warnings
+npx tsc --noEmit
+```
+
+Tests that need the real models are skipped by default; [VERIFY.md](VERIFY.md)
+says how to run them and what each claim in this README rests on.
+
+To look at the app without your own words in it, run it on sample takes:
+
+```sh
+cargo run -p ov-bench --bin ov_demo_data -- /tmp/onlyvoice-demo "$(date -v0H -v0M -v0S +%s)"
+ONLYVOICE_DEMO_DIR=/tmp/onlyvoice-demo npm run tauri dev
+```
+
+A demo run keeps its own database in that folder and does not touch the
+Keychain.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/ov-audio` | Crash-safe capture: fsync'd 10s chunks, kill-9-tested recovery |
-| `crates/ov-store` | Account-scoped SQLite: recordings, transcripts, polishes, settings |
-| `crates/ov-asr` | On-device engines, SHA-256-pinned model downloads, confidence gate, WER benchmark |
-| `crates/ov-polish` | Local LLM polish over loopback Ollama, with a deterministic checker |
-| `crates/ov-bench` | Command-line tools: `ov_bench` (model download, WER benchmark), `ov_compare` (engine comparison), `ov_transcribe`, `ov_record_fixture` |
-| `crates/ov-mac` | Text insertion (paste with full clipboard restore → unicode typing), secure-input guard, sleep observer |
-| `docs/` | Research, the design brief, benchmarks, the December audit |
-| `src-tauri` + `src/` | Menu-bar shell: hotkey, pipeline, launch reconciliation, status UI |
-| `design-reference/` | Claude Design export — source of truth for the UI phase |
+| `crates/ov-audio` | Crash-safe capture: fsync'd 10 s chunks, recovery tested with a real `kill -9` |
+| `crates/ov-store` | The SQLite database: recordings, transcripts, polishes, word fixes, settings |
+| `crates/ov-asr` | On-device speech engines (Whisper large-v3-turbo, Parakeet TDT v3), pinned model checksums, the confidence check |
+| `crates/ov-polish` | Clean over loopback Ollama, the Rewrite client for the Anthropic API, and the checker both go through |
+| `crates/ov-mac` | macOS pieces: pasting with clipboard restore, typing fallback, secure-input guard, sleep observer, Keychain |
+| `crates/ov-bench` | Command-line tools: `ov_bench` (model download, accuracy benchmark), `ov_compare`, `ov_transcribe`, `ov_record_fixture`, `ov_demo_data` |
+| `src-tauri` | The app itself: hotkey, recording lifecycle, delivery, launch recovery, the commands the UI calls |
+| `src/window` | The main window: sidebar of takes, the sheet, settings |
+| `src/pill` | The pill shown while recording |
+| `src/lib`, `src/ui`, `src/styles` | Shared types and calls, small components, colours and type |
+| `design-reference/2026-12` | The mockups and icon the UI is built from |
+| `docs/` | Research, benchmarks, the December audit, screenshots |
 
-## Develop
-
-```sh
-npm install
-npm run tauri dev          # grant mic + Accessibility on first run
-cargo test --workspace     # includes a real kill -9 recovery test
-cargo clippy --workspace --all-targets -- -D warnings
-```
-
-Models download to `~/Library/Application Support/com.onlyvoice.app/models`
-after `cargo build --release -p ov-bench`, via
-`./target/release/ov_bench --models-dir <dir> --download` (checksums verified). The app itself talks to two hosts: Ollama on `127.0.0.1` for the local polish (Clean), and `api.anthropic.com` for the Rewrite level, which sends the transcript text of one take, never audio, and only when you ask (hold `⇧` with the hotkey, or choose Rewrite in the window). Rewrite needs your own Anthropic API key, kept in the Keychain; without one it is unavailable and Clean is used.
+The product spec is [SPEC.md](SPEC.md) and the decisions behind it are in
+[DECISIONS.md](DECISIONS.md).
 
 ## Licence
 

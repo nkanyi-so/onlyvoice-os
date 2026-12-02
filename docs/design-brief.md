@@ -1,3 +1,5 @@
+> **Superseded 2026-12-02.** This is the brief the first design came from. The current design is `design-reference/2026-12/`; the Actions menu, tone presets and two-pane review described below no longer exist.
+
 # Design brief — paste into Claude Design (claude.ai/design)
 
 Design the interface for **OnlyVoice**, a personal macOS voice-dictation app for a single power user — a full-stack engineer in South Africa who dictates into Slack, the Cursor code editor, browsers, and notes all day, and records long thinking-out-loud memos (5–20 minutes) that get polished into clean prose. The product's soul: an instrument you trust completely — it protects your words (recordings can never be lost, audio never leaves the machine) and stays out of your way. The feel should be calm, precise, quiet confidence — closer to a beautifully-machined tool than a chatty AI product. No mascots, no gradients-everywhere AI kitsch. Dark and light mode both first-class.
