@@ -25,6 +25,9 @@ Statuses last reviewed: 2 December 2026.
 ## 1. Never-lose-audio (the trust core)
 
 - **[built and tested]** **Crash mid-recording:** `kill -9` during an active recording → recovery finds the chunks and reassembles the session. Loss is bounded to the unsynced tail of the open chunk. *(`ov-audio/tests/kill_recovery.rs`, a real process kill. The app then transcribes the recovered session at launch; that last step is untested.)*
+- **[built and tested]** **A finished recording the database lost track of is picked up at launch:** a row still marked `recording` is queued for transcription, and a finalized session with no row is registered. *(`a_row_left_at_recording_is_queued_for_transcription`, `a_finished_session_with_no_row_is_registered`, `the_live_take_and_settled_recordings_are_left_alone` in `src-tauri/src/pipeline/housekeeping.rs`)*
+- **[built and tested]** **A recording is `done` only when its transcript was stored, and retention never deletes audio that has no stored transcript.** *(`done_needs_a_stored_transcript_and_whole_audio`, `a_recording_whose_transcript_was_not_stored_keeps_its_audio_and_is_retried`, `retention_finds_only_expired_done_recordings`)*
+- **[built and tested]** **A discarded take keeps its audio for 24 hours, then is purged** (the approved exception in DECISIONS #5). *(the decisions in `src-tauri/src/discard.rs` are tested; the purge itself is untested)*
 - **[built and tested]** **Chunk durability:** chunks are on disk while recording is still in progress. *(same test)*
 - **[built, untested]** **Transcription failure keeps audio:** an ASR failure sets status `failed`, keeps the audio, and the recording is retried at next launch. *(The query that finds such recordings is tested: `needing_transcription_finds_orphans_and_skips_transcribed`. The pipeline path that sets `failed` is not.)*
 - **[built and tested]** **Disk preflight:** starting with less than the free-space threshold is refused before capture starts. *(`refuses_to_start_without_disk_headroom`)*
@@ -54,9 +57,10 @@ Statuses last reviewed: 2 December 2026.
 
 ## 4. Delivery and UX
 
-- **[built, untested]** Insertion has two tiers: paste, then simulated typing. *(`ov-mac/src/insert.rs`; the crate has no tests.)*
+- **[built, untested]** Insertion has two tiers: paste, then simulated typing. *(`ov-mac/src/insert.rs`. The key events and the fallback order are untested; typing never splits a character across events: `typing_chunks_never_split_a_surrogate_pair`.)*
 - **[not built]** Accessibility-API insertion as a middle tier.
-- **[built, untested]** Clipboard restore after a paste. **Only plain text is restored.** An image, a file or rich text on the clipboard is lost when a dictation is pasted. The restore runs a fixed 300 ms after the paste keystroke.
+- **[built and tested]** Clipboard restore after a paste: every item and every type is put back byte for byte, a failed paste restores at once, and a copy made while the paste settles is never overwritten. *(`ov-mac/src/insert.rs`: `every_item_and_type_is_restored_byte_for_byte`, `a_real_pasteboard_round_trips_every_item_and_type`, `a_failed_paste_restores_before_reporting_the_error`, `a_copy_made_while_the_paste_settles_is_not_overwritten`)* The restore still runs a fixed 300 ms after the paste keystroke, so an app slower than that pastes the old clipboard.
+- **[built and tested]** The dictated item is marked `org.nspasteboard.TransientType`, so clipboard managers that honour the marker do not record dictations. *(`the_target_app_sees_the_dictation_marked_transient`)*
 - **[built and tested]** Adaptive routing: under the threshold → insert; over → review; the modifier forces review; a flagged or faulted recording never inserts on its own. *(`route_tests` in `src-tauri/src/pipeline.rs`, 8 tests)*
 - **[not built]** A scripted latency run. The numbers below are measurements, not a gate:
   - Transcription of a 23–27 s recording with the default engine: 1.5–2.0 s (`docs/engine-benchmark-2026-08.md`).
@@ -70,12 +74,10 @@ Statuses last reviewed: 2 December 2026.
 - **[not built]** Egress audit test (an instrumented run showing connections only to localhost).
 - **[built and tested]** The polish client refuses any non-loopback host and never follows a redirect. *(`ov-polish/src/client.rs`, 5 tests)*
 - **[not built]** Cloud text actions with the owner's key, and the request-capture test for them.
-- **[built and tested]** The account private key never enters the database file. *(`private_key_reaches_keystore_and_never_the_db_file`, with an in-memory key store)*
-- **[built, untested]** The app stores that private key in the macOS Keychain. *(`KeychainKeyStore`; no test touches the real Keychain.)*
+- **[built and tested]** Launch does not depend on the Keychain: the default account is a plain database row with no key. *(`default_account_is_created_once`, `an_account_from_an_earlier_version_is_still_the_default`)*
 - **[built, untested]** No transcript or inserted text is logged. *(The app crate writes no logs at all; no test enforces it.)*
 - **[built and tested]** Model downloads verify checksums; a tampered file is rejected. *(`tampered_file_is_rejected`)*
 - **[built and tested]** Every data query is account-scoped. *(`ov-store/tests/account_isolation.rs`)*
-- **[not built]** App lock (Touch ID or password).
 
 ## 6. Human checklist (each release-quality iteration)
 

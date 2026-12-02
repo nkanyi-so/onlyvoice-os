@@ -16,11 +16,11 @@ shaped it all in [docs/RESEARCH.md](docs/RESEARCH.md).
 | Path | What |
 |---|---|
 | `crates/ov-audio` | Crash-safe capture: fsync'd 10s chunks, kill-9-tested recovery |
-| `crates/ov-store` | Account-scoped SQLite; Ed25519 identity (private keys in Keychain) |
+| `crates/ov-store` | Account-scoped SQLite: recordings, transcripts, polishes, settings |
 | `crates/ov-asr` | On-device engines, SHA-256-pinned model downloads, confidence gate, WER benchmark |
 | `crates/ov-polish` | Local LLM polish over loopback Ollama, with a deterministic checker |
 | `crates/ov-bench` | Command-line tools: `ov_bench` (model download, WER benchmark), `ov_compare` (engine comparison), `ov_transcribe`, `ov_record_fixture` |
-| `crates/ov-mac` | Text insertion (paste-restore → unicode typing), secure-input guard, sleep observer |
+| `crates/ov-mac` | Text insertion (paste with full clipboard restore → unicode typing), secure-input guard, sleep observer |
 | `docs/` | Research, the design brief, benchmarks, the December audit |
 | `src-tauri` + `src/` | Menu-bar shell: hotkey, pipeline, launch reconciliation, status UI |
 | `design-reference/` | Claude Design export — source of truth for the UI phase |
