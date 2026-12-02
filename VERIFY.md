@@ -10,7 +10,7 @@ Every criterion carries exactly one status, stated as of the date at the bottom 
 - **[built, untested]** — the behaviour exists in code; nothing automated proves it.
 - **[not built]** — written down only. Not a claim about the product.
 
-A test marked *(by hand)* needs real models, so it is skipped by `cargo test --workspace` and by CI. The other tests run on every push in GitHub Actions (`.github/workflows/ci.yml`).
+A test marked *(by hand)* needs real models, so it is skipped by `cargo test --workspace` and by CI. The other tests run in GitHub Actions on every pull request and every push to `main` (`.github/workflows/ci.yml`).
 
 **Model-dependent tests last run by hand: 2 December 2026 — 12 of 12 passed** (3 speech-engine tests against the installed Whisper and Parakeet models, 9 polish tests against Ollama `qwen3:4b-instruct`). To run them:
 
@@ -36,7 +36,7 @@ Statuses last reviewed: 2 December 2026.
 ## 2. Transcription quality
 
 - **[not built]** Own-voice fixture set of at least 30 recordings. *(Eight reading scripts exist locally and are not committed.)*
-- **[built and tested]** Engines compared on real own-voice audio; the shipped default is the measured winner. *(Done 2026-08-12: `docs/engine-benchmark-2026-08.md`, tool `ov_compare`. Default is Whisper large-v3-turbo-q5. Re-run when an engine, a quantization or the corpus changes materially. This is a recorded measurement, not a repeating test.)*
+- **[built, untested]** Engines compared on real own-voice audio; the shipped default is the measured winner. *(Measured once, on 2026-08-12: `docs/engine-benchmark-2026-08.md`, tool `ov_compare`. Default is Whisper large-v3-turbo-q5. Re-run when an engine, a quantization or the corpus changes materially. No test repeats it.)*
 - **[built and tested]** **Silence or noise produces empty or flagged output, never prose.** *(`ov-asr/src/gate.rs` unit tests run by default; `silence_produces_no_hallucinated_prose` against real engines, by hand)*
 - **[built, untested]** Custom-dictionary entries bias Whisper's recognition. *(No fixture speaks a dictionary term. Parakeet has no biasing hook.)*
 - **[built and tested]** Long recordings past the Parakeet single-pass cap transcribe completely by chunking. *(`chunked_transcription_matches_single_pass`, by hand)*
@@ -50,7 +50,7 @@ Statuses last reviewed: 2 December 2026.
 - **[not built]** LLM entailment judge (no polished output adds a fact).
 - **[built and tested]** Spoken requests and instructions are polished as content, never carried out or answered. *(`ov-polish/tests/live_ollama.rs`, by hand)*
 - **[built and tested]** Polish backend dead → the client fails fast and cleanly. *(`dead_backend_fails_fast_and_cleanly`)*
-- **[built, untested]** Polish failure or a missed deadline → the raw transcript is delivered, and polish is retried in the background.
+- **[built, untested]** Polish failure, a polish the checker holds back, or a missed deadline → the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed). After an error or a missed deadline, polish is retried in the background; a held-back polish on the insert path is not retried.
 
 ## 4. Delivery and UX
 
@@ -70,7 +70,8 @@ Statuses last reviewed: 2 December 2026.
 - **[not built]** Egress audit test (an instrumented run showing connections only to localhost).
 - **[built and tested]** The polish client refuses any non-loopback host and never follows a redirect. *(`ov-polish/src/client.rs`, 5 tests)*
 - **[not built]** Cloud text actions with the owner's key, and the request-capture test for them.
-- **[built and tested]** The account private key is in the Keychain and never in the database file. *(`private_key_reaches_keystore_and_never_the_db_file`)*
+- **[built and tested]** The account private key never enters the database file. *(`private_key_reaches_keystore_and_never_the_db_file`, with an in-memory key store)*
+- **[built, untested]** The app stores that private key in the macOS Keychain. *(`KeychainKeyStore`; no test touches the real Keychain.)*
 - **[built, untested]** No transcript or inserted text is logged. *(The app crate writes no logs at all; no test enforces it.)*
 - **[built and tested]** Model downloads verify checksums; a tampered file is rejected. *(`tampered_file_is_rejected`)*
 - **[built and tested]** Every data query is account-scoped. *(`ov-store/tests/account_isolation.rs`)*

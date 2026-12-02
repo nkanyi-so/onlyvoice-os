@@ -25,7 +25,8 @@ Reproduce:
 
 Real names, phrases and recording ids in this document have been replaced
 with neutral stand-ins ("Product A", "Name A", "CODE-1", "phrase 1"). The
-counts are unchanged.
+counts in the table are unchanged. One figure in the prose below was corrected to
+match the table: the first engine mis-heard *Product A* five times, not three.
 
 ## Result — 20 recordings, 31.3 minutes of real speech
 

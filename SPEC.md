@@ -12,7 +12,7 @@ One user (the author), on an M3 MacBook Pro (16GB, macOS 14 today, macOS 26 even
 
 1. **Capture** — hold the hotkey (quick dictation) or toggle it (long memo). A minimal HUD pill shows live levels and elapsed time. Audio streams to disk in fsync'd chunks *as you speak* — a crash, force-quit, or power loss loses at most the last few seconds, never the recording.
 2. **Transcribe** — on-device ASR (Parakeet TDT v3 and Whisper large-v3-turbo; the primary engine is chosen empirically by benchmarking both on the author's own voice — SA English accent). A long recording is transcribed after it stops, in one pass or in chunks, at roughly 12 times real time (a 20-minute memo takes under two minutes). Confidence signals gate the output for the recording as a whole: text from silence, decoder loops and suspected truncation are flagged and never inserted on their own. *Not built: transcription while still recording, and flags per segment.*
-3. **Polish** — a local LLM (Qwen3-4B-instruct via Ollama, loopback-only) applies the versioned polish prompts (ported from the previous apps' eval-validated `v3-candidate`, with the prompt-injection guard), gated by deterministic scorers before it may replace raw text. **Polish can never block delivery**: if the model is unavailable or slow (10s delivery deadline), the raw transcript is delivered, the polish retries in the background, and any recording can be re-polished from the review window.
+3. **Polish** — a local LLM (Qwen3-4B-instruct via Ollama, loopback-only) applies the versioned polish prompts (ported from the previous apps' eval-validated `v3-candidate`, with the prompt-injection guard), gated by deterministic scorers before it may replace raw text. **Polish can never block delivery**: if the model is unavailable or slow (10s delivery deadline), the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed), the polish retries in the background after an error or a missed deadline, and any recording can be re-polished from the review window.
 4. **Deliver** — adaptive by duration (default threshold 45s, configurable):
    - **Short** → insert at cursor in the frontmost app: paste (the clipboard's plain text is restored afterwards; other clipboard content is lost), with simulated keystrokes as the fallback. *Not built: Accessibility-API insertion.*
    - **Long** → review window: raw/polished panes, edit-in-place, then Insert / Copy / Actions (summary, key points, action items, title, email draft).
@@ -41,7 +41,8 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 |---|---|
 | Global hold-to-talk and toggle recording | built, untested |
 | Menu-bar app and HUD pill | built, untested |
-| Crash-safe chunked capture and recovery scan at launch | built and tested |
+| Crash-safe chunked capture, and repair of a crashed session on disk | built and tested |
+| The app registering and transcribing a recovered session at launch | built, untested |
 | Disk preflight | built and tested |
 | Microphone-change handling | built and tested |
 | Sleep handling | built, untested |
@@ -49,7 +50,8 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 | Custom dictionary (biases Whisper only) | built, untested |
 | Confidence gating for a whole recording (silence, loops, truncation) | built and tested |
 | Confidence flags per segment in the review window | not built |
-| Local LLM polish with fallback to the raw transcript | built and tested |
+| Local LLM polish | built and tested |
+| Fallback to the unpolished transcript when polish fails, is held back or misses its deadline | built, untested |
 | Deterministic polish checker and versioned prompts | built and tested |
 | Polish eval harness ported from the previous apps | not built |
 | Adaptive insert-or-review routing | built and tested |
@@ -58,14 +60,18 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 | Per-app tone presets | not built |
 | Review window with editing and actions | built, untested |
 | Review window filling in while a memo is still transcribing | not built |
-| Searchable history | built and tested |
-| Retention settings | built and tested |
+| History search (the store query) | built and tested |
+| History and search in the window | built, untested |
+| Retention: finding recordings whose audio has expired | built and tested |
+| Retention: deleting that audio at launch | built, untested |
 | Learned vocabulary corrections | built and tested |
-| Discard, restart and pause while recording | built and tested |
+| Discard decisions and pause in the recorder | built and tested |
+| Restart, and the discard, pause and undo wiring in the app | built, untested |
 | Cloud text actions with the owner's key | not built |
 | Default local account with account-scoped data | built and tested |
 | App lock with Touch ID or a password | not built |
-| Per-account Ed25519 identity | built and tested |
+| Per-account Ed25519 identity; the private key never enters the database | built and tested |
+| Storing that private key in the macOS Keychain | built, untested |
 
 ## Out of scope — v1
 
