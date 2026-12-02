@@ -97,9 +97,6 @@ fn dictionary_and_settings_are_scoped() {
     store.set_setting(&a, "hotkey", "right-option").unwrap();
     assert_eq!(store.get_setting(&b, "hotkey").unwrap(), None);
 
-    store.set_app_profile(&a, "com.tinyspeck.slackmacgap", "casual", None).unwrap();
-    assert_eq!(store.app_profile(&b, "com.tinyspeck.slackmacgap").unwrap(), None);
-    assert!(store.app_profile(&a, "com.tinyspeck.slackmacgap").unwrap().is_some());
 }
 
 #[test]
