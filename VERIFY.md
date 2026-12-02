@@ -22,6 +22,14 @@ cargo test -p ov-polish --test live_ollama -- --ignored
 
 Statuses last reviewed: 2 December 2026.
 
+**Live use by the owner: 2 December 2026**, on the owner's own data (744 takes, database at schema version 4, backed up first), with release builds of the redesign branch.
+
+- First build (`24aaf21`): the owner ran real dictation and reported that it works well. The menu bar icon was hidden behind the notch on a full menu bar, so the window and settings could not be reached in that build.
+- Second build (`0fa0cdd`): the owner saw the new sidebar (day headings, jump to a day, the pinned way to discarded takes, loading past the old 300-take limit) and reported that it works. Opening the app a second time brought up the window in the one running process, and the menu bar icon was clear of the notch.
+- After the first launch the Rewrite key was in the Keychain and the old key file was gone.
+
+This was ordinary use, not a run of the human checklist in section 6: which apps were dictated into, a 10-minute memo, a force-quit, password fields and a fresh permission grant were not reported one by one, so those boxes stay open. Nothing here turns a **[built, untested]** line into a tested one.
+
 ## 1. Never-lose-audio (the trust core)
 
 - **[built and tested]** **Crash mid-recording:** `kill -9` during an active recording → recovery finds the chunks and reassembles the session. Loss is bounded to the unsynced tail of the open chunk. *(`ov-audio/tests/kill_recovery.rs`, a real process kill. The app then transcribes the recovered session at launch; that last step is untested.)*
