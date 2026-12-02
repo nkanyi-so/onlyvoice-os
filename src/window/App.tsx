@@ -84,7 +84,8 @@ export default function App() {
   const pinnedRef = useRef<boolean>(false);
 
   const loadSettings = useCallback(async () => {
-    setSettings(await api.settings().catch(() => null));
+    // Never checks the Keychain: this runs at launch, in a hidden window.
+    setSettings(await api.settings(false).catch(() => null));
   }, []);
 
   const open = useCallback(async (id: string | null) => {

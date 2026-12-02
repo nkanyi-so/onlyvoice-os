@@ -229,6 +229,13 @@ impl RewriteKey {
         self.get().is_some()
     }
 
+    /// Whether a key is saved, as far as this run already knows, without
+    /// touching the Keychain. `None` until something has had reason to
+    /// read it (a Rewrite, or settings being opened).
+    pub fn known_present(&self) -> Option<bool> {
+        self.cached.lock_safe().as_ref().map(Option::is_some)
+    }
+
     pub fn set(&self, key: &str) -> Result<(), String> {
         let key = key.trim();
         if !looks_like_a_key(key) {

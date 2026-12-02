@@ -59,7 +59,8 @@ Statuses last reviewed: 2 December 2026.
 - **[built and tested]** **A Rewrite request never carries from one take into the next:** every start sets it and every ending clears it. *(`a_rewrite_request_never_carries_into_the_next_take`. The wiring of that flag into the hotkey, tray and discard paths is untested.)*
 - **[built, untested]** Rewrite against the real API, and the ⇧ hotkey that asks for it. *(No automated test calls the hosted model.)*
 - **[built and tested]** Which level a take comes out at: the default level, ⇧ for the other one, and never Rewrite when it is switched off. *(`level_for_take` tests in `src-tauri/src/rewrite.rs`)*
-- **[built and tested]** Correcting a word in the sheet offers to always make that fix; a fix already decided is not offered again. *(`offer_tests` in `src-tauri/src/ui.rs`)*
+- **[built and tested]** A settled edit yields the word fixes worth offering; a fix already decided is not offered again. *(`offer_tests` in `src-tauri/src/ui.rs`)*
+- **[built, untested]** The sheet learns from an edit only once it has settled (focus leaves the words, the level changes, Insert or Copy), comparing with the text as it was before the edit began, so a half-typed word is never offered; timed saves only save. *(No automated UI test.)*
 - **[built, untested]** The window, settings and pill as drawn in `design-reference/2026-12/`. *(Checked by eye from a demo run on sample data, `ONLYVOICE_DEMO_DIR`; pictures in `docs/screenshots/`. No automated UI test.)*
 - **[built, untested]** Polish failure, a polish the checker holds back, or a missed deadline → the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed). After an error or a missed deadline, polish is retried in the background; a held-back polish on the insert path is not retried.
 

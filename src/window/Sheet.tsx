@@ -143,44 +143,60 @@ function TakeSheet({
   const [fixes, setFixes] = useState<WordFix[]>([]);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
 
-  const source = sourceFor(detail, level, force);
-  const stored = textOf(detail, source);
-  const text = draft !== null && draft.source === source ? draft.text : stored;
-  const hasWords = detail.transcript !== null;
+  // While an edit is on the sheet it stays on the text being edited, even
+  // if a Clean version arrives in the background meanwhile: text must never
+  // be swapped under the caret. The dial is moved to match.
+  const natural = sourceFor(detail, level, force);
+  const source = draft?.source ?? natural;
+  useEffect(() => {
+    if (draft !== null && draft.source !== natural) {
+      setLevel(draft.source === "spoken" ? "as_spoken" : draft.source);
+    }
+  }, [draft, natural]);
+
+  const idOf = useCallback(
+    (which: Source): string | null =>
+      which === "rewrite"
+        ? detail.rewrite_id
+        : which === "clean"
+          ? detail.polish_id
+          : detail.transcript_id,
+    [detail.rewrite_id, detail.polish_id, detail.transcript_id],
+  );
 
   // ── saving edits ────────────────────────────────────────────────────────
-  // What is on disk for each source, so the same text is never saved twice.
-  const savedRef = useRef<Record<Source, string>>({
-    spoken: "",
-    clean: "",
-    rewrite: "",
-  });
-  useEffect(() => {
-    savedRef.current[source] = stored;
-  }, [source, stored]);
+  // What this sheet has saved, by row id. It outranks the loaded take, which
+  // is not fetched again after each save; without it, leaving a level and
+  // coming back would show (and then save over) the text from before.
+  const [saved, setSaved] = useState<Record<string, string>>({});
+  const sourceId = idOf(source);
+  const stored =
+    (sourceId !== null ? saved[sourceId] : undefined) ?? textOf(detail, source);
+  const text = draft !== null ? draft.text : stored;
+  const hasWords = detail.transcript !== null;
+
+  const savedRef = useRef<Record<string, string>>({});
+  // The text of each row as it was before the owner started changing it:
+  // what a settled edit is compared with to learn word fixes.
+  const beforeRef = useRef<Record<string, string>>({});
+  const storedRef = useRef(stored);
+  storedRef.current = stored;
 
   const save = useCallback(
-    async (which: Source, value: string) => {
-      if (savedRef.current[which] === value) return;
-      const id =
-        which === "rewrite"
-          ? detail.rewrite_id
-          : which === "clean"
-            ? detail.polish_id
-            : detail.transcript_id;
+    async (which: Source, value: string): Promise<void> => {
+      const id = idOf(which);
       if (id === null) return;
-      savedRef.current[which] = value;
+      if ((savedRef.current[id] ?? textOf(detail, which)) === value) return;
+      savedRef.current[id] = value;
+      setSaved((all) => ({ ...all, [id]: value }));
       try {
-        const offered =
-          which === "spoken"
-            ? await api.saveSpoken(id, value)
-            : await api.savePolished(id, value);
-        if (offered.length > 0) setFixes(offered);
+        if (which === "spoken") await api.saveSpoken(id, value);
+        else await api.savePolished(id, value);
       } catch (e) {
         say(`Couldn't save your edit: ${String(e)}`);
       }
     },
-    [detail.rewrite_id, detail.polish_id, detail.transcript_id, say],
+    [detail, idOf, say],
   );
 
   // Save a little after the last keystroke, and at once when the sheet goes
@@ -199,15 +215,49 @@ function TakeSheet({
     }, 600);
     return () => window.clearTimeout(t);
   }, [draft]);
-  const flush = useCallback(() => {
+  const flush = useCallback((): Promise<void> => {
     const pending = pendingRef.current;
     pendingRef.current = null;
-    if (pending) saveRef.current(pending.source, pending.text);
+    return pending
+      ? saveRef.current(pending.source, pending.text)
+      : Promise.resolve();
   }, []);
-  useEffect(() => flush, [flush]);
+
+  // An edit has settled (focus left the words, the level changed, the text
+  // was inserted or copied, or the sheet closed): save it, then learn from
+  // the whole change at once. Learning from each timed save would offer
+  // fixes for half-typed words.
+  const mountedRef = useRef(true);
+  const settle = useCallback(async (): Promise<void> => {
+    await flush();
+    const pairs = Object.entries(beforeRef.current);
+    beforeRef.current = {};
+    for (const [id, before] of pairs) {
+      const after = savedRef.current[id];
+      if (after === undefined || after === before) continue;
+      const offered = await api.learnFromEdit(before, after).catch(() => []);
+      // Replace, never keep: an older offer may be about a word since fixed.
+      if (mountedRef.current) setFixes(offered);
+    }
+  }, [flush]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      settle();
+    };
+  }, [settle]);
+
+  const onType = (value: string) => {
+    if (sourceId !== null && !(sourceId in beforeRef.current)) {
+      beforeRef.current[sourceId] = storedRef.current;
+    }
+    setFixes([]);
+    setDraft({ source, text: value });
+  };
 
   const pickLevel = (next: LevelName) => {
-    flush();
+    settle();
     setDraft(null);
     setForce(false);
     setLevel(next);
@@ -239,10 +289,11 @@ function TakeSheet({
   // ── actions ─────────────────────────────────────────────────────────────
   const insert = useCallback(async () => {
     if (text.trim() === "") return;
-    flush();
+    await settle();
     await api.insert(text).catch((e) => say(String(e)));
-  }, [text, flush, say]);
+  }, [text, settle, say]);
   const copy = async () => {
+    settle();
     await api.copy(text);
     say("Copied");
   };
@@ -332,13 +383,14 @@ function TakeSheet({
           working={working}
           settings={settings}
           onForce={() => {
-            flush();
+            settle();
             setDraft(null);
             setForce((f) => !f);
           }}
           onRewrite={() =>
             run(
-              () => api.rewrite(take.id),
+              // Save first: the rewrite is made from the stored words.
+              () => settle().then(() => api.rewrite(take.id)),
               "Rewriting. The text of this take is going to Claude.",
             )
           }
@@ -359,8 +411,8 @@ function TakeSheet({
             aria-label="The words of this take"
             value={text}
             spellCheck
-            onChange={(e) => setDraft({ source, text: e.target.value })}
-            onBlur={flush}
+            onChange={(e) => onType(e.target.value)}
+            onBlur={settle}
           />
         ) : (
           <p className="words words-empty">
@@ -516,7 +568,7 @@ function Aside({
           run: openSettings,
         });
       }
-      if (settings !== null && !settings.rewrite_key_present) {
+      if (settings !== null && settings.rewrite_key_present === false) {
         return note(
           "Rewrite needs your Anthropic key, which isn't saved yet. Showing Clean.",
           {

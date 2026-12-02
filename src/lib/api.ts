@@ -46,7 +46,10 @@ export type Settings = {
   ollama_available: boolean;
   default_level: LevelName;
   rewrite_enabled: boolean;
-  rewrite_key_present: boolean;
+  /** null: not known yet (the Keychain is only read when settings is open). */
+  rewrite_key_present: boolean | null;
+  /** Set when a hotkey could not be registered at launch. */
+  hotkey_problem: string | null;
   rewrite_model: string;
   network: NetworkHost[];
   hotkey: string;
@@ -72,10 +75,10 @@ export const api = {
   take: (id: string): Promise<TakeDetail> =>
     invoke<TakeDetail>("ui_recording_detail", { id }),
   /** Saving an edit returns the word fixes it could make permanent. */
-  saveSpoken: (transcriptId: string, text: string): Promise<WordFix[]> =>
-    invoke<WordFix[]>("ui_save_transcript_edit", { transcriptId, text }),
-  savePolished: (polishId: string, text: string): Promise<WordFix[]> =>
-    invoke<WordFix[]>("ui_save_polish_edit", { polishId, text }),
+  saveSpoken: (transcriptId: string, text: string): Promise<void> =>
+    invoke<void>("ui_save_transcript_edit", { transcriptId, text }),
+  savePolished: (polishId: string, text: string): Promise<void> =>
+    invoke<void>("ui_save_polish_edit", { polishId, text }),
   cleanAgain: (id: string): Promise<void> => invoke("ui_repolish", { id }),
   rewrite: (id: string): Promise<void> => invoke("ui_rewrite", { id }),
   transcribeAgain: (id: string): Promise<void> =>
@@ -85,7 +88,12 @@ export const api = {
     invoke("ui_recover_discarded", { id }),
   insert: (text: string): Promise<void> => invoke("ui_review_insert", { text }),
   copy: (text: string): Promise<void> => invoke("ui_copy", { text }),
-  settings: (): Promise<Settings> => invoke<Settings>("ui_get_settings"),
+  /** `checkKey` reads the Keychain, so only settings asks for it. */
+  settings: (checkKey: boolean): Promise<Settings> =>
+    invoke<Settings>("ui_get_settings", { checkKey }),
+  /** An edit has settled: record its word fixes, get back the ones to offer. */
+  learnFromEdit: (before: string, after: string): Promise<WordFix[]> =>
+    invoke<WordFix[]>("ui_learn_from_edit", { before, after }),
   set: (key: string, value: string): Promise<void> =>
     invoke("ui_set_setting", { key, value }),
   words: (): Promise<string[]> => invoke<string[]>("ui_dictionary"),

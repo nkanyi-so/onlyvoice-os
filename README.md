@@ -38,7 +38,7 @@ and the take stays at Clean.
 - [Rust](https://rustup.rs) 1.88 and Node 20, to build it.
 - [Ollama](https://ollama.com) with one small model, for Clean:
   `ollama pull qwen3:4b-instruct`. Without Ollama the app still works; takes
-  come out As spoken.
+  come out as the transcript with only hesitation sounds removed.
 - About 1.2 GB of disk for the speech models.
 - Optional: an Anthropic API key, for Rewrite. Paste it under
   Settings → Advanced.
@@ -91,7 +91,8 @@ ONLYVOICE_DEMO_DIR=/tmp/onlyvoice-demo npm run tauri dev
 ```
 
 A demo run keeps its own database in that folder and does not touch the
-Keychain.
+Keychain. It works in development builds only; a built app ignores the
+variable.
 
 ## Layout
 

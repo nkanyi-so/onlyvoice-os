@@ -405,11 +405,15 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
 
 /// The level a take comes out at, from the owner's settings and ⇧.
 fn take_level(state: &AppState, shifted: bool) -> Level {
+    // Known to have no key: the take cannot be a Rewrite, so the pill must
+    // not say it will be. Not yet known is left alone; the Keychain is
+    // never read on the way into a recording.
+    let no_key = state.rewrite_key.known_present() == Some(false);
     let store = state.store.lock_safe();
     crate::rewrite::level_for_take(
         crate::rewrite::default_level(&store, &state.account_id),
         shifted,
-        crate::rewrite::rewrite_enabled(&store, &state.account_id),
+        !no_key && crate::rewrite::rewrite_enabled(&store, &state.account_id),
     )
 }
 

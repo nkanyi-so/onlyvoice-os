@@ -34,7 +34,7 @@ export function SettingsView({
   const [newWord, setNewWord] = useState<string>("");
 
   const load = useCallback(async () => {
-    setSettings(await api.settings().catch(() => null));
+    setSettings(await api.settings(true).catch(() => null));
     setWords(await api.words().catch(() => []));
     setFixes(await api.wordFixes().catch(() => []));
   }, []);
@@ -101,7 +101,12 @@ export function SettingsView({
       <section>
         <h2>Dictation</h2>
         <div className="row">
-          <span className="row-label">Hold to talk</span>
+          <span className="row-label">
+            Hold to talk
+            {settings.hotkey_problem && (
+              <small>{settings.hotkey_problem}</small>
+            )}
+          </span>
           <span className="keycap">⌥ Space</span>
         </div>
         <div className="row">
@@ -249,11 +254,13 @@ export function SettingsView({
               Sends the text of that one take, never audio. Your own key, kept
               in Keychain.
             </small>
-            {settings.rewrite_enabled && !settings.rewrite_key_present && (
-              <small>
-                No key saved yet, so Clean is used. Add your key under Advanced.
-              </small>
-            )}
+            {settings.rewrite_enabled &&
+              settings.rewrite_key_present === false && (
+                <small>
+                  No key saved yet, so Clean is used. Add your key under
+                  Advanced.
+                </small>
+              )}
           </span>
           <Dial
             label="Rewrite model"

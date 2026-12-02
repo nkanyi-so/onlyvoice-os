@@ -115,6 +115,7 @@ pub fn run() {
             ui::ui_retranscribe,
             ui::ui_retry,
             ui::ui_get_settings,
+            ui::ui_learn_from_edit,
             ui::ui_set_setting,
             ui::ui_dictionary,
             ui::ui_dictionary_add,
@@ -253,19 +254,24 @@ pub fn run() {
                 });
             }
 
-            // Another app (or a second copy of this one) may hold the
-            // hotkey. That must not stop the app from opening: the menu
-            // still records, and the window says what is wrong.
-            demo::snapshot_then_quit_if_asked(app.handle());
-            for hotkey in [HOTKEY, REWRITE_HOTKEY] {
-                if app.global_shortcut().register(hotkey).is_err() {
-                    let _ = app.emit(
-                        "ov://notice",
-                        "⌥ Space is in use by another app. Use the menu bar icon to record.",
-                    );
-                    break;
+            // Another app (or a second copy of this one) may hold a hotkey.
+            // That must not stop the app from opening: the menu still
+            // records, and settings says what is wrong.
+            let taken: Vec<&str> = [(HOTKEY, "⌥ Space"), (REWRITE_HOTKEY, "⇧ ⌥ Space")]
+                .into_iter()
+                .filter(|(hotkey, _)| app.global_shortcut().register(*hotkey).is_err())
+                .map(|(_, name)| name)
+                .collect();
+            if !taken.is_empty() {
+                let problem = format!(
+                    "{} is in use by another app. Use the menu bar icon to record.",
+                    taken.join(" and ")
+                );
+                if let Some(state) = app.try_state::<AppState>() {
+                    *crate::sync::LockExt::lock_safe(&state.hotkey_problem) = Some(problem);
                 }
             }
+            demo::snapshot_then_quit_if_asked(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

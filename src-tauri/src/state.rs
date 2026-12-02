@@ -67,6 +67,8 @@ pub struct AppState {
     pub rewrite_key: crate::rewrite::RewriteKey,
     /// Whether the take being captured was asked to be a Rewrite.
     pub take_rewrite: crate::rewrite::TakeFlag,
+    /// Set at launch when a hotkey could not be registered; settings shows it.
+    pub hotkey_problem: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -162,6 +164,7 @@ impl AppState {
                 }
             },
             take_rewrite: crate::rewrite::TakeFlag::default(),
+            hotkey_problem: Mutex::new(None),
         })
     }
 
@@ -211,6 +214,11 @@ impl AppState {
 pub const DEMO_DIR_VAR: &str = "ONLYVOICE_DEMO_DIR";
 
 pub fn demo_dir() -> Option<PathBuf> {
+    // Development builds only. A released app ignores the variable, so a
+    // stray one can never send real recordings to a throwaway folder.
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     std::env::var_os(DEMO_DIR_VAR)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)

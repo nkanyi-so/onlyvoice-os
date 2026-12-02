@@ -197,7 +197,10 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
             crate::pipeline::store_polish_public(&state, &Some(transcript_id), &outcome);
             let _ = handle.emit("ov://history-changed", ());
         } else {
-            let _ = handle.emit("ov://notice", "Clean didn't finish. Your words are unchanged.");
+            let _ = handle.emit(
+                "ov://notice",
+                "Clean didn't finish. Your words are unchanged.",
+            );
         }
     });
     Ok(())
@@ -260,21 +263,12 @@ pub fn ui_rewrite_key_clear(app: AppHandle) -> Result<(), String> {
 
 /// Persist a review-window edit of the POLISHED text.
 #[tauri::command]
-pub fn ui_save_polish_edit(
-    app: AppHandle,
-    polish_id: String,
-    text: String,
-) -> Result<Vec<CorrectionRow>, String> {
+pub fn ui_save_polish_edit(app: AppHandle, polish_id: String, text: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
-    let previous = store
-        .polish_texts(&state.account_id, &polish_id)
-        .map(|(orig, edited)| edited.unwrap_or(orig))
-        .unwrap_or_default();
     store
         .save_polish_edit(&state.account_id, &polish_id, &text)
-        .map_err(|e| e.to_string())?;
-    Ok(learn_from_edit(&state, &store, &previous, &text))
+        .map_err(|e| e.to_string())
 }
 
 // ── corrections (learned vocabulary) ───────────────────────────────────────
@@ -362,17 +356,12 @@ pub fn ui_save_transcript_edit(
     app: AppHandle,
     transcript_id: String,
     text: String,
-) -> Result<Vec<CorrectionRow>, String> {
+) -> Result<(), String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
-    let previous = store
-        .transcript_texts(&state.account_id, &transcript_id)
-        .map(|(orig, edited)| edited.unwrap_or(orig))
-        .unwrap_or_default();
     store
         .save_transcript_edit(&state.account_id, &transcript_id, &text)
-        .map_err(|e| e.to_string())?;
-    Ok(learn_from_edit(&state, &store, &previous, &text))
+        .map_err(|e| e.to_string())
 }
 
 /// Mine an edit for vocabulary the app got wrong. Replacement rules land as
@@ -386,6 +375,21 @@ pub fn ui_save_transcript_edit(
 /// correction pass until the owner says "Always" (in the sheet) or "Always
 /// fix" (in settings): an unapproved write would let ordinary editorial
 /// rewrites bias recognition.
+/// Called when an edit has settled (the owner left the text, changed level,
+/// inserted or copied), with the text as it was when they started and as it
+/// is now. Saving happens far more often, mid-word; learning from those
+/// half-typed states would offer fixes like "sanches" to "Sanch".
+#[tauri::command]
+pub fn ui_learn_from_edit(
+    app: AppHandle,
+    before: String,
+    after: String,
+) -> Result<Vec<CorrectionRow>, String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock_safe();
+    Ok(learn_from_edit(&state, &store, &before, &after))
+}
+
 fn learn_from_edit(
     state: &AppState,
     store: &ov_store::Store,
@@ -527,13 +531,21 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
 }
 
 #[tauri::command(async)]
-pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
+pub fn ui_get_settings(app: AppHandle, check_key: bool) -> Result<serde_json::Value, String> {
     let state = app.state::<AppState>();
     // Probe before taking the store lock: a network wait must never be held
     // against the lock the recording path needs.
     let ollama_available = state.polish.available();
     // Same for the Keychain, which may show a prompt.
-    let rewrite_key_present = state.rewrite_key.is_present();
+    // Only when asked (settings is open): the main window loads at launch,
+    // and launch must never read the Keychain. Otherwise report what this
+    // run already knows, which may be nothing (null).
+    let rewrite_key_present: Option<bool> = if check_key {
+        Some(state.rewrite_key.is_present())
+    } else {
+        state.rewrite_key.known_present()
+    };
+    let hotkey_problem = state.hotkey_problem.lock_safe().clone();
     let store = state.store.lock_safe();
     let get = |k: &str| store.get_setting(&state.account_id, k).ok().flatten();
     Ok(serde_json::json!({
@@ -548,6 +560,7 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
         "ollama_available": ollama_available,
         "rewrite_model": crate::rewrite::model_setting(&store, &state.account_id),
         "rewrite_key_present": rewrite_key_present,
+        "hotkey_problem": hotkey_problem,
         "rewrite_enabled": crate::rewrite::rewrite_enabled(&store, &state.account_id),
         "default_level": crate::rewrite::default_level(&store, &state.account_id).as_str(),
         // Every host this app may talk to, and what goes there.
