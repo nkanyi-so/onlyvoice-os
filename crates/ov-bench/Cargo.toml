@@ -2,6 +2,7 @@
 name = "ov-bench"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "OnlyVoice command-line tools: model download, benchmarks, fixture recording"
 
 # Every command-line tool lives here, one binary each (src/bin/):

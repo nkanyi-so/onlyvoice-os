@@ -9,7 +9,7 @@ anything else is attempted.
 Personal tool, built deliberately. The product spec lives in [SPEC.md](SPEC.md),
 every make-or-break decision in [DECISIONS.md](DECISIONS.md), the machine-checkable
 definition of done in [VERIFY.md](VERIFY.md), and the landscape research that
-shaped it all in [RESEARCH.md](RESEARCH.md).
+shaped it all in [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Layout
 
@@ -21,6 +21,7 @@ shaped it all in [RESEARCH.md](RESEARCH.md).
 | `crates/ov-polish` | Local LLM polish over loopback Ollama, with a deterministic checker |
 | `crates/ov-bench` | Command-line tools: `ov_bench` (model download, WER benchmark), `ov_compare` (engine comparison), `ov_transcribe`, `ov_record_fixture` |
 | `crates/ov-mac` | Text insertion (paste-restore → unicode typing), secure-input guard, sleep observer |
+| `docs/` | Research, the design brief, benchmarks, the December audit |
 | `src-tauri` + `src/` | Menu-bar shell: hotkey, pipeline, launch reconciliation, status UI |
 | `design-reference/` | Claude Design export — source of truth for the UI phase |
 
@@ -37,3 +38,8 @@ Models download to `~/Library/Application Support/com.onlyvoice.app/models`
 after `cargo build --release -p ov-bench`, via
 `./target/release/ov_bench --models-dir <dir> --download` (checksums verified). That download is the only call that leaves this Mac; the polish
 step talks to Ollama on `127.0.0.1` only and never follows redirects.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE). Third-party credits are in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

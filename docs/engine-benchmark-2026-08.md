@@ -23,33 +23,38 @@ Reproduce:
   --max-minutes 30
 ```
 
+Real names, phrases and recording ids in this document have been replaced
+with neutral stand-ins ("Product A", "Name A", "CODE-1", "phrase 1"). The
+counts in the table are unchanged. One figure in the prose below was corrected to
+match the table: the first engine mis-heard *Product A* five times, not three.
+
 ## Result — 20 recordings, 31.3 minutes of real speech
 
 ```
 How often each engine produced the form you actually meant.
 
 term                     parakeet-tdt-0.6b-v3-int8 whisper-large-v3-turbo-q5
-Claude                        0 right / 2 wrong      1 right / 0 wrong
-Claude code                   0 right / 2 wrong      0 right / 0 wrong
-Claude Code                   0 right / 1 wrong      0 right / 0 wrong
-might come                    0 right / 3 wrong      0 right / 3 wrong
-downloads                     1 right / 0 wrong      1 right / 0 wrong
-Joe                          14 right / 0 wrong     13 right / 0 wrong
-MixPanel                      0 right / 3 wrong      0 right / 0 wrong
-mixpanel                      0 right / 3 wrong      0 right / 0 wrong
-MX-009                        0 right / 0 wrong      1 right / 0 wrong
-MX-009B                       0 right / 0 wrong      1 right / 0 wrong
-MX-005                        1 right / 0 wrong      3 right / 0 wrong
-MX-006                        1 right / 0 wrong      2 right / 0 wrong
-MX-009                        0 right / 0 wrong      1 right / 0 wrong
-welcome if valid              0 right / 2 wrong      0 right / 2 wrong
-Afrikaans                     0 right / 1 wrong      0 right / 1 wrong
-1A                            0 right / 2 wrong      0 right / 3 wrong
-1C                            0 right / 1 wrong      0 right / 1 wrong
-Opera                         3 right / 0 wrong      3 right / 0 wrong
-plan/what I’m thinking        0 right / 1 wrong      0 right / 3 wrong
-finding something            0 right / 32 wrong     0 right / 33 wrong
-critically                   1 right / 28 wrong     1 right / 28 wrong
+Product A                     0 right / 2 wrong      1 right / 0 wrong
+Product A (two words)         0 right / 2 wrong      0 right / 0 wrong
+Product A (capitalised)       0 right / 1 wrong      0 right / 0 wrong
+phrase 1                      0 right / 3 wrong      0 right / 3 wrong
+common word 1                 1 right / 0 wrong      1 right / 0 wrong
+Name A                       14 right / 0 wrong     13 right / 0 wrong
+Product B                     0 right / 3 wrong      0 right / 0 wrong
+Product B (lower case)        0 right / 3 wrong      0 right / 0 wrong
+CODE-4                        0 right / 0 wrong      1 right / 0 wrong
+CODE-4B                       0 right / 0 wrong      1 right / 0 wrong
+CODE-1                        1 right / 0 wrong      3 right / 0 wrong
+CODE-2                        1 right / 0 wrong      2 right / 0 wrong
+CODE-4 (repeat)               0 right / 0 wrong      1 right / 0 wrong
+phrase 2                      0 right / 2 wrong      0 right / 2 wrong
+Language A                    0 right / 1 wrong      0 right / 1 wrong
+label 1                       0 right / 2 wrong      0 right / 3 wrong
+label 2                       0 right / 1 wrong      0 right / 1 wrong
+Product C                     3 right / 0 wrong      3 right / 0 wrong
+phrase 3                      0 right / 1 wrong      0 right / 3 wrong
+phrase 4                     0 right / 32 wrong     0 right / 33 wrong
+common word 2                1 right / 28 wrong     1 right / 28 wrong
 
 TOTAL                       21 right / 81 wrong    27 right / 74 wrong
 
@@ -57,9 +62,9 @@ TOTAL                       21 right / 81 wrong    27 right / 74 wrong
 engines differ on 8.8% of words (430 of 4880)
 
 most-divergent recordings (judge these by ear if the scorecard is close):
-  14% — 019ff03a-8d66-7610-983e-d08e6cd8e299
-  12% — 019ff04c-d959-7813-8e15-26abb3bbcc5b
-  12% — 019ff073-17be-7433-a39f-2801ffa5d37d
+  14% — recording 1
+  12% — recording 2
+  12% — recording 3
 
 ══ SPEED ═══════════════════════════════════════════════════
 parakeet-tdt-0.6b-v3-int8       8.7x realtime   (1878s of audio in 216s)
@@ -83,9 +88,9 @@ Three reasons, in order of weight:
 
 1. **Vocabulary accuracy** — 27 right / 74 wrong vs Parakeet's 21 / 81. On the
    terms that actually prompted the complaint the gap is one-sided: Parakeet
-   produced the mis-heard form of *Mixpanel* six times and *Claude* three
-   times, Whisper never did; Whisper got the project codes (MX-005/006/009,
-   MX-009B) right 8 times to Parakeet's 2.
+   produced the mis-heard form of *Product B* six times and *Product A* five
+   times, Whisper never did; Whisper got the project codes (CODE-1, CODE-2,
+   CODE-4, CODE-4B) right 8 times to Parakeet's 2.
 2. **The dictionary only works with Whisper.** `transcribe-rs` exposes no
    biasing hook for Parakeet at all, so the entire learned-vocabulary feature
    is inert on it. This alone would decide it.

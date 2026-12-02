@@ -2,18 +2,14 @@
 //! then prove recovery reassembles the session with bounded loss.
 
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ov_audio::{recover_all, Manifest, SessionStatus};
 
 fn helper_path() -> std::path::PathBuf {
-    // Cargo puts test binaries in target/<profile>/deps; the helper bin sits
-    // one level up in target/<profile>.
-    let mut p = std::env::current_exe().expect("current exe");
-    p.pop(); // deps/
-    p.pop(); // <profile>/
-    p.push("ov-rec-helper");
-    p
+    // Cargo builds this package's binaries for its integration tests and
+    // hands over the path, wherever the build directory is.
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_ov-rec-helper"))
 }
 
 #[test]
@@ -25,7 +21,7 @@ fn kill_nine_mid_recording_loses_at_most_the_sync_window() {
         .arg(&recordings_dir)
         .stdout(Stdio::piped())
         .spawn()
-        .expect("spawn ov-rec-helper (build it with `cargo build` first)");
+        .expect("spawn ov-rec-helper");
 
     // Read the recording id line the helper prints at start.
     let recording_id = {
@@ -37,25 +33,37 @@ fn kill_nine_mid_recording_loses_at_most_the_sync_window() {
     };
     assert!(!recording_id.is_empty(), "helper must print a recording id");
 
-    // Let it record ~12s of synthetic audio — past one chunk rotation —
-    // then kill it hard. No SIGTERM, no cleanup, no mercy.
-    std::thread::sleep(Duration::from_secs(12));
-
-    // VERIFY §1 literal check: chunks exist on disk WHILE recording is
-    // still in progress, before the kill.
+    // Let it record past one chunk rotation, then kill it hard. No SIGTERM,
+    // no cleanup, no mercy. The wait is for the second chunk file to appear
+    // (so at least 10s is behind a rotation fsync), not for a fixed 12s: on a
+    // loaded machine the helper can run behind wall time.
+    //
+    // VERIFY §1 literal check, in the same loop: chunks exist on disk WHILE
+    // recording is still in progress, before the kill.
     let session_dir = recordings_dir.join(&recording_id);
-    let chunks_before_kill = std::fs::read_dir(&session_dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with("chunk-") && n.ends_with(".wav")
-        })
-        .count();
+    let count_chunks = || {
+        std::fs::read_dir(&session_dir)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        n.starts_with("chunk-") && n.ends_with(".wav")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while count_chunks() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let chunks_before_kill = count_chunks();
     assert!(
-        chunks_before_kill >= 1,
-        "chunks must be on disk during recording, found {chunks_before_kill}"
+        chunks_before_kill >= 2,
+        "a second chunk must be on disk during recording, found {chunks_before_kill}"
     );
+    // A little into the second chunk, so the kill lands mid-chunk.
+    std::thread::sleep(Duration::from_secs(2));
 
     unsafe {
         libc::kill(child.id() as i32, libc::SIGKILL);
@@ -77,13 +85,12 @@ fn kill_nine_mid_recording_loses_at_most_the_sync_window() {
     let r = &recovered[0];
     assert_eq!(r.recording_id, recording_id);
 
-    // Loss bound: we recorded ~12s wall-clock; at least one full 10s chunk is
-    // fsync'd, and periodic sync bounds tail loss to ~2s + buffers. Requiring
-    // ≥9s recovered proves both the rotation fsync and the periodic sync
-    // actually happened (VERIFY.md's bound is "≤ one 10s chunk lost").
+    // Loss bound: one full 10s chunk was closed and fsync'd before the kill,
+    // so at least that much must come back; anything more is the periodic
+    // sync of the second chunk (VERIFY.md's bound is "≤ one 10s chunk lost").
     assert!(
-        r.duration_secs >= 9.0,
-        "recovered only {:.1}s of ~12s recorded",
+        r.duration_secs >= 10.0,
+        "recovered only {:.1}s; the first 10s chunk was already on disk",
         r.duration_secs
     );
     assert!(r.chunk_count >= 1);
