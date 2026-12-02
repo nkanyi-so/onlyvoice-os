@@ -2,9 +2,7 @@
 //!
 //! Account-scoped SQLite (DECISIONS #4, #19): every data row belongs to an
 //! account, every query filters by account, and cross-account access is a
-//! tested invariant, not a convention. Identity private keys never enter the
-//! database — they live behind [`keystore::KeyStore`] (macOS Keychain in the
-//! app, memory in tests); only public keys are stored here.
+//! tested invariant, not a convention.
 //!
 //! The database indexes what the filesystem owns: audio chunk files remain
 //! canonical for a session (ov-audio's manifest), and rows here point at
@@ -14,17 +12,15 @@
 pub mod accounts;
 pub mod corrections;
 pub mod data;
-pub mod keystore;
 pub mod schema;
 
 use std::path::Path;
 
 use rusqlite::Connection;
 
-pub use accounts::{Account, PasswordCheck};
+pub use accounts::Account;
 pub use corrections::{Correction, CorrectionStatus};
 pub use data::{ActionOutput, Polish, Recording, RecordingStatus, Transcript};
-pub use keystore::{KeyStore, MemoryKeyStore};
 
 #[derive(thiserror::Error, Debug)]
 pub enum StoreError {
@@ -34,10 +30,6 @@ pub enum StoreError {
     NotFound(String),
     #[error("access denied: {0}")]
     AccessDenied(String),
-    #[error("keystore error: {0}")]
-    KeyStore(String),
-    #[error("password error: {0}")]
-    Password(String),
     #[error("invalid input: {0}")]
     Invalid(String),
 }

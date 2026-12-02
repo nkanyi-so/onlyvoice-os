@@ -7,8 +7,10 @@ use std::time::Instant;
 use ov_asr::{AsrEngine, EngineId};
 use ov_audio::Recorder;
 use ov_polish::OllamaClient;
-use ov_store::{KeyStore, Store};
+use ov_store::Store;
 use tauri::{AppHandle, Emitter};
+
+use crate::sync::LockExt;
 
 /// The ASR engine's lifecycle. Transcription jobs WAIT on `Loading` (condvar)
 /// instead of failing — the loader takes seconds and recovery runs at launch,
@@ -28,6 +30,12 @@ pub struct AppState {
     /// use; absence degrades to raw transcripts (DECISIONS #10).
     pub polish: OllamaClient,
     pub recorder: Mutex<Option<Recorder>>,
+    /// Recordings this running app is itself handling: from the moment a
+    /// take starts until its row has been finished after the stop. Launch
+    /// reconciliation leaves these alone. Its own small lock, never held
+    /// while another lock is taken, so it can be read under the store lock
+    /// without creating a lock order with `recorder`.
+    in_flight: Mutex<std::collections::HashSet<String>>,
     /// When the current recording's starting keypress happened.
     pub pressed_at: Mutex<Option<Instant>>,
     /// When the current take began capturing. Differs from `pressed_at`
@@ -70,8 +78,9 @@ impl AppState {
         let models_dir = base.join("models");
 
         let store = Store::open(&base.join("onlyvoice.db"))?;
-        let keystore = keystore();
-        let account = store.ensure_default_account(&keystore)?;
+        // A plain database insert on first launch: nothing here touches the
+        // Keychain, so launch and capture never depend on it.
+        let account = store.ensure_default_account()?;
 
         // Load the ASR engine in the background — Whisper's Metal warmup can
         // take seconds and must never block launch or capture.
@@ -91,11 +100,11 @@ impl AppState {
             let (lock, cvar) = &*engine_pair;
             match loaded {
                 Ok(e) => {
-                    *lock.lock().unwrap() = EngineSlot::Ready(Box::new(e));
+                    *lock.lock_safe() = EngineSlot::Ready(Box::new(e));
                     let _ = app.emit("ov://engine", engine_pref.as_str());
                 }
                 Err(err) => {
-                    *lock.lock().unwrap() = EngineSlot::Failed(err.to_string());
+                    *lock.lock_safe() = EngineSlot::Failed(err.to_string());
                     let _ = app.emit("ov://notice", format!("ASR engine unavailable: {err}"));
                 }
             }
@@ -124,6 +133,7 @@ impl AppState {
             engine,
             polish: OllamaClient::new(&polish_model, keep_alive_min),
             recorder: Mutex::new(None),
+            in_flight: Mutex::new(std::collections::HashSet::new()),
             pressed_at: Mutex::new(None),
             take_started_at: Mutex::new(None),
             hotkey_down: std::sync::atomic::AtomicBool::new(false),
@@ -138,28 +148,41 @@ impl AppState {
     }
 
     pub fn is_recording(&self) -> bool {
-        self.recorder.lock().unwrap().is_some()
+        self.recorder.lock_safe().is_some()
+    }
+
+    /// Mark a recording as being handled by this running app.
+    pub fn claim(&self, recording_id: &str) {
+        self.in_flight.lock_safe().insert(recording_id.to_string());
+    }
+
+    /// The recording's row is finished (or its stop failed): launch
+    /// reconciliation may look at it again.
+    pub fn release(&self, recording_id: &str) {
+        self.in_flight.lock_safe().remove(recording_id);
+    }
+
+    pub fn is_in_flight(&self, recording_id: &str) -> bool {
+        self.in_flight.lock_safe().contains(recording_id)
     }
 
     /// Id of the recording currently being captured, if any.
     pub fn live_recording_id(&self) -> Option<String> {
         self.recorder
-            .lock()
-            .unwrap()
+            .lock_safe()
             .as_ref()
             .map(|r| r.recording_id().to_string())
     }
 
     pub fn press_elapsed_ms(&self) -> u128 {
         self.pressed_at
-            .lock()
-            .unwrap()
+            .lock_safe()
             .map(|t| t.elapsed().as_millis())
             .unwrap_or(u128::MAX)
     }
 
     pub fn hold_sleep_observer(&self, obs: ov_mac::SleepObserver) {
-        *self.sleep_observer.lock().unwrap() = Some(obs);
+        *self.sleep_observer.lock_safe() = Some(obs);
     }
 }
 
@@ -178,15 +201,4 @@ fn dirs_home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .expect("HOME is set on macOS")
-}
-
-pub fn keystore() -> impl KeyStore {
-    #[cfg(target_os = "macos")]
-    {
-        ov_store::keystore::KeychainKeyStore::new()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        ov_store::MemoryKeyStore::default()
-    }
 }

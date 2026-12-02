@@ -2,12 +2,12 @@
 //! mined into rules, stored, approved, and then applied to a fresh transcript.
 //! Uses the real corrections observed in production.
 
-use ov_store::{CorrectionStatus, MemoryKeyStore, Store};
+use ov_store::{CorrectionStatus, Store};
 
 fn store_with_account() -> (Store, String) {
     let store = Store::open_in_memory().unwrap();
     let id = store
-        .create_account("Me", &MemoryKeyStore::default())
+        .create_account("Me")
         .unwrap()
         .id;
     (store, id)
@@ -125,7 +125,7 @@ fn the_cody_rule_is_anchored_and_stays_safe_end_to_end() {
 fn corrections_never_leak_between_accounts() {
     let (store, a) = store_with_account();
     let b = store
-        .create_account("Other", &MemoryKeyStore::default())
+        .create_account("Other")
         .unwrap()
         .id;
     learn(&store, &a, "use mixed panel here", "use Mixpanel here");

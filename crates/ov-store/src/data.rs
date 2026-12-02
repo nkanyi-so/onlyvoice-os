@@ -279,8 +279,25 @@ impl Store {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// Rows still marked `recording`. While the app runs that is the live
+    /// take; at launch nothing is live, so any such row was left behind by a
+    /// crash between the recorder finishing and the row being updated.
+    pub fn recordings_still_marked_recording(&self, account_id: &str) -> Result<Vec<Recording>> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {RECORDING_COLS} FROM recordings
+             WHERE account_id = ?1 AND status = 'recording'
+             ORDER BY started_at_ms ASC"
+        ))?;
+        let rows = stmt.query_map(params![account_id], row_to_recording)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     /// Recordings whose audio has outlived the retention window and can be
     /// deleted from disk (text is kept). Returns (recording_id, session_dir).
+    ///
+    /// A recording qualifies only if a transcript is stored for it: audio is
+    /// never deleted for a recording whose words exist nowhere else
+    /// (DECISIONS #5).
     pub fn recordings_with_expired_audio(
         &self,
         account_id: &str,
@@ -292,7 +309,8 @@ impl Store {
             "SELECT id, session_dir FROM recordings
              WHERE account_id = ?1 AND status = 'done'
                AND audio_deleted_at_ms IS NULL
-               AND stopped_at_ms IS NOT NULL AND stopped_at_ms < ?2",
+               AND stopped_at_ms IS NOT NULL AND stopped_at_ms < ?2
+               AND id IN (SELECT recording_id FROM transcripts)",
         )?;
         let rows = stmt.query_map(params![account_id, cutoff as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))

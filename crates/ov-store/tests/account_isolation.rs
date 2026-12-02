@@ -1,13 +1,12 @@
 //! VERIFY §5 accounts criterion: two accounts, recordings never leak across,
 //! ownership enforced in SQL — plus cascade and retention behaviour.
 
-use ov_store::{MemoryKeyStore, RecordingStatus, Store, StoreError};
+use ov_store::{RecordingStatus, Store, StoreError};
 
 fn store_with_two_accounts() -> (Store, String, String) {
     let store = Store::open_in_memory().unwrap();
-    let ks = MemoryKeyStore::default();
-    let a = store.create_account("Account A", &ks).unwrap();
-    let b = store.create_account("Account B", &ks).unwrap();
+    let a = store.create_account("Account A").unwrap();
+    let b = store.create_account("Account B").unwrap();
     (store, a.id, b.id)
 }
 
@@ -217,14 +216,31 @@ fn needing_transcription_finds_orphans_and_skips_transcribed() {
         .map(|r| r.id.clone())
         .collect();
     assert_eq!(ids, vec!["rec-stuck", "rec-failed"]);
+
+    // A row still marked `recording` is reported separately, per account.
+    store.insert_recording("rec-left", &a, "/tmp/l", 1_700, None).unwrap();
+    let left: Vec<String> = store
+        .recordings_still_marked_recording(&a)
+        .unwrap()
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(left, vec!["rec-left"]);
+    assert!(store.recordings_still_marked_recording(&b).unwrap().is_empty());
     assert!(store.recordings_needing_transcription(&b).unwrap().is_empty());
 }
 
 #[test]
 fn retention_finds_only_expired_done_recordings() {
     let (store, a, _b) = store_with_two_accounts();
-    // Old + done → expires.
+    // Old + done + transcribed → expires.
     seed_recording(&store, &a, "rec-old");
+    store
+        .insert_transcript(&a, "rec-old", "whisper", "the words are kept", None)
+        .unwrap();
+    // Old + done but no transcript stored → the audio is the only copy of
+    // what was said, so it must NOT be offered for deletion.
+    seed_recording(&store, &a, "rec-untranscribed");
     // Old but still transcribing → must NOT be offered for audio deletion.
     store
         .insert_recording("rec-busy", &a, "/tmp/rec-busy", 1_000, None)

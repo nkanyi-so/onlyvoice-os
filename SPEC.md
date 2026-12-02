@@ -14,7 +14,7 @@ One user (the author), on an M3 MacBook Pro (16GB, macOS 14 today, macOS 26 even
 2. **Transcribe** — on-device ASR (Parakeet TDT v3 and Whisper large-v3-turbo; the primary engine is chosen empirically by benchmarking both on the author's own voice — SA English accent). A long recording is transcribed after it stops, in one pass or in chunks, at roughly 12 times real time (a 20-minute memo takes under two minutes). Confidence signals gate the output for the recording as a whole: text from silence, decoder loops and suspected truncation are flagged and never inserted on their own. *Not built: transcription while still recording, and flags per segment.*
 3. **Polish** — a local LLM (Qwen3-4B-instruct via Ollama, loopback-only) applies the versioned polish prompts (ported from the previous apps' eval-validated `v3-candidate`, with the prompt-injection guard), gated by deterministic scorers before it may replace raw text. **Polish can never block delivery**: if the model is unavailable or slow (10s delivery deadline), the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed), the polish retries in the background after an error or a missed deadline, and any recording can be re-polished from the review window.
 4. **Deliver** — adaptive by duration (default threshold 45s, configurable):
-   - **Short** → insert at cursor in the frontmost app: paste (the clipboard's plain text is restored afterwards; other clipboard content is lost), with simulated keystrokes as the fallback. *Not built: Accessibility-API insertion.*
+   - **Short** → insert at cursor in the frontmost app: paste (the clipboard is put back afterwards, every item and type that can be read, and the dictation is marked transient so clipboard managers skip it), with simulated keystrokes as the fallback. *Not built: Accessibility-API insertion.*
    - **Long** → review window: raw/polished panes, edit-in-place, then Insert / Copy / Actions (summary, key points, action items, title, email draft).
 5. **Remember** — everything lands in local SQLite + audio files: searchable history, re-transcribe/re-polish any past recording, author-controlled retention.
 
@@ -29,7 +29,7 @@ One user (the author), on an M3 MacBook Pro (16GB, macOS 14 today, macOS 26 even
 - **ActionOutput** — summary/email/etc., action type + prompt_version + model (local or BYOK-cloud).
 - **DictionaryEntry** — personal vocabulary (names, jargon) applied as a Whisper recognition hint and in the polish prompt.
 - **AppProfile** — per-app tone/format preset keyed on frontmost app bundle id. *Not built: the table exists and nothing reads or writes it.*
-- **Account** — local identity that owns all of the above (every row is scoped by `account_id`). Fields: UUIDv7 id, display name, created_at, optional unlock credential (argon2id password hash; *app lock and Touch ID are not built*), and an Ed25519 keypair (public key in DB, private key in macOS Keychain) — the stable identity a phase-2 phone client pairs against. A default account is created on first launch; there is no screen to create or switch accounts. **No auth server exists**: accounts are rows in the local database.
+- **Account** — the local identity that owns all of the above (every row is scoped by `account_id`). Fields: UUIDv7 id, display name, created_at. One default account is created on first launch and there is no screen to create or switch accounts. **No auth server exists**, and there is no password, keypair or Keychain entry (removed 2026-12-02, DECISIONS #19).
 
 SQLite in `~/Library/Application Support/com.onlyvoice.app/` (deliberately NOT `…/OnlyVoice` — the case-insensitive filesystem makes that the same directory as the retired Electron app's `onlyvoice` data dir); audio under `recordings/<id>/`; source of truth is always the local disk. Schema versioned with forward migrations from day 1 (phase-2 phone sync depends on it).
 
@@ -42,7 +42,8 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 | Global hold-to-talk and toggle recording | built, untested |
 | Menu-bar app and HUD pill | built, untested |
 | Crash-safe chunked capture, and repair of a crashed session on disk | built and tested |
-| The app registering and transcribing a recovered session at launch | built, untested |
+| Launch finding finished recordings the database lost track of | built and tested |
+| The app transcribing a recovered session at launch | built, untested |
 | Disk preflight | built and tested |
 | Microphone-change handling | built and tested |
 | Sleep handling | built, untested |
@@ -56,6 +57,7 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 | Polish eval harness ported from the previous apps | not built |
 | Adaptive insert-or-review routing | built and tested |
 | Insertion by paste, then simulated typing | built, untested |
+| Full clipboard restore after a paste, with the dictation marked transient | built and tested |
 | Insertion through the Accessibility API | not built |
 | Per-app tone presets | not built |
 | Review window with editing and actions | built, untested |
@@ -68,10 +70,7 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 | Discard decisions and pause in the recorder | built and tested |
 | Restart, and the discard, pause and undo wiring in the app | built, untested |
 | Cloud text actions with the owner's key | not built |
-| Default local account with account-scoped data | built and tested |
-| App lock with Touch ID or a password | not built |
-| Per-account Ed25519 identity; the private key never enters the database | built and tested |
-| Storing that private key in the macOS Keychain | built, untested |
+| One default local account with account-scoped data | built and tested |
 
 ## Out of scope — v1
 
@@ -91,11 +90,10 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 | Hotkeys | Tauri global-shortcut plugin (the discard and restart keys are registered only while recording) | Push-to-talk needs key-down/key-up, not just activation |
 | Insertion | `NSPasteboard` and CoreGraphics key events through `objc2` and `core-graphics` (`crates/ov-mac`) | Paste first, simulated typing as the fallback |
 | Storage | `rusqlite` (bundled SQLite) | Local, fast, no daemon |
-| Secrets | macOS Keychain (`security-framework`) | Holds the account private key |
 | Evals | Deterministic polish checker, live Ollama tests, and the `ov-bench` tools (WER benchmark, engine comparison) | The verifier is the product's quality floor |
 
 Later (macOS 26): Apple SpeechTranscriber as a third ASR engine and Foundation Models as an alternative polish backend — additive, never required.
 
 ## Security posture (summary)
 
-Default-deny egress: the app makes no network calls except (a) explicit, checksummed model downloads (a command-line tool, not the app), (b) explicit BYOK text-action calls (not built), (c) localhost Ollama. No telemetry of any kind. Inserted text is never logged. After a paste-insertion the clipboard's plain text is restored. Webview loads only bundled assets under strict CSP. Full detail in DECISIONS.md #9 and VERIFY.md.
+Default-deny egress: the app makes no network calls except (a) explicit, checksummed model downloads (a command-line tool, not the app), (b) explicit BYOK text-action calls (not built), (c) localhost Ollama. No telemetry of any kind. Inserted text is never logged. After a paste-insertion the whole clipboard is restored. Webview loads only bundled assets under strict CSP. Full detail in DECISIONS.md #9 and VERIFY.md.
