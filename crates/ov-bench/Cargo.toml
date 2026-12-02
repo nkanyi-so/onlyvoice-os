@@ -16,4 +16,6 @@ ov-asr = { path = "../ov-asr" }
 ov-store = { path = "../ov-store" }
 ov-audio = { path = "../ov-audio" }
 serde_json = "1"
+# Model downloads: the only code in the workspace that reaches the internet.
+ureq = "3"
 uuid = { version = "1", features = ["v7"] }

@@ -24,6 +24,9 @@ fn agent_with_timeout(secs: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(secs)))
         .max_redirects(0)
+        // Never through a proxy from the environment: that would be a
+        // third host.
+        .proxy(None)
         .build()
         .into()
 }
@@ -119,7 +122,8 @@ impl OllamaClient {
 
     /// One-shot chat generation with the default ceiling.
     pub fn generate(&self, system: &str, user: &str) -> Result<String> {
-        self.generate_impl(system, &[], user, &self.agent).map(|g| g.text)
+        self.generate_impl(system, &[], user, &self.agent)
+            .map(|g| g.text)
     }
 
     /// Generation preceded by worked examples (user/assistant pairs). The
@@ -136,19 +140,6 @@ impl OllamaClient {
             Some(t) => self.generate_impl(system, fewshot, user, &agent_with_timeout(t)),
             None => self.generate_impl(system, fewshot, user, &self.agent),
         }
-    }
-
-    /// Generation with a caller-chosen deadline — the DELIVERY path uses a
-    /// short one so a cold model can never stall an insert; background
-    /// polish uses the default.
-    pub fn generate_with_deadline(
-        &self,
-        system: &str,
-        user: &str,
-        timeout_secs: u64,
-    ) -> Result<String> {
-        self.generate_impl(system, &[], user, &agent_with_timeout(timeout_secs))
-            .map(|g| g.text)
     }
 
     /// `think: false` disables Qwen3's reasoning mode (latency); a leftover
@@ -319,7 +310,10 @@ mod tests {
         let c = OllamaClient::with_base("http://127.0.0.1:9", "m", 30);
         let started = std::time::Instant::now();
         let err = crate::polish(&c, "some raw transcript text here", &[]).unwrap_err();
-        assert!(matches!(err, crate::PolishError::Unavailable(_) | crate::PolishError::Model(_)));
+        assert!(matches!(
+            err,
+            crate::PolishError::Unavailable(_) | crate::PolishError::Model(_)
+        ));
         assert!(started.elapsed().as_secs() < 10, "must fail fast, not hang");
     }
 }

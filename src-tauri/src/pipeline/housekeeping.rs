@@ -19,7 +19,10 @@ pub fn purge_expired_discards(app: &AppHandle) {
     let state = app.state::<AppState>();
     let expired = {
         let store = state.store.lock_safe();
-        discard::expired(&discard::load(&store, &state.account_id), ov_store::Store::now_ms())
+        discard::expired(
+            &discard::load(&store, &state.account_id),
+            ov_store::Store::now_ms(),
+        )
     };
     for id in expired {
         if state.live_recording_id().as_deref() == Some(id.as_str()) {
@@ -31,8 +34,8 @@ pub fn purge_expired_discards(app: &AppHandle) {
         // and must find its audio intact.
         let store = state.store.lock_safe();
         let now = ov_store::Store::now_ms();
-        let still_expired = discard::expired(&discard::load(&store, &state.account_id), now)
-            .contains(&id);
+        let still_expired =
+            discard::expired(&discard::load(&store, &state.account_id), now).contains(&id);
         if !still_expired {
             continue;
         }
@@ -163,7 +166,9 @@ pub(super) fn reconcile_finished_sessions(
         if session.account_id != account_id
             || in_flight(&session.recording_id)
             || !discard::is_recording_id(&session.recording_id)
-            || store.get_recording(account_id, &session.recording_id).is_ok()
+            || store
+                .get_recording(account_id, &session.recording_id)
+                .is_ok()
         {
             continue;
         }
@@ -222,7 +227,10 @@ pub fn recover_on_launch(app: AppHandle) {
                 let store = state.store.lock_safe();
                 for r in &recovered {
                     // Row may or may not exist depending on when the crash hit.
-                    if store.get_recording(&state.account_id, &r.recording_id).is_err() {
+                    if store
+                        .get_recording(&state.account_id, &r.recording_id)
+                        .is_err()
+                    {
                         let _ = store.insert_recording(
                             &r.recording_id,
                             &state.account_id,
@@ -272,7 +280,12 @@ pub fn recover_on_launch(app: AppHandle) {
         for rec in pending {
             // Only sessions whose audio still exists can be retried; the rest
             // stay Failed (visible in history) without looping forever.
-            if !state.recordings_dir.join(&rec.id).join("session.json").exists() {
+            if !state
+                .recordings_dir
+                .join(&rec.id)
+                .join("session.json")
+                .exists()
+            {
                 continue;
             }
             // A take the user stopped while this was running is already
@@ -280,7 +293,16 @@ pub fn recover_on_launch(app: AppHandle) {
             if state.is_in_flight(&rec.id) {
                 continue;
             }
-            process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, false, false);
+            process_session(
+                &app,
+                &rec.id,
+                rec.duration_secs,
+                None,
+                rec.faulted,
+                false,
+                crate::rewrite::Level::Clean,
+                false,
+            );
         }
 
         purge_expired_discards(&app);
@@ -337,7 +359,9 @@ pub fn recover_on_launch(app: AppHandle) {
             if deleted > 0 {
                 let _ = app.emit(
                     "ov://notice",
-                    format!("Retention: deleted audio for {deleted} recording(s); transcripts kept"),
+                    format!(
+                        "Retention: deleted audio for {deleted} recording(s); transcripts kept"
+                    ),
                 );
             }
         }
@@ -393,13 +417,22 @@ mod tests {
             .unwrap();
         assert!(needing(&store, &account).is_empty(), "the hole this closes");
 
-        let queued = reconcile_finished_sessions(&store, &account, &recordings, &finalized_sessions(&recordings), |_| false);
+        let queued = reconcile_finished_sessions(
+            &store,
+            &account,
+            &recordings,
+            &finalized_sessions(&recordings),
+            |_| false,
+        );
 
         assert_eq!(queued, 1);
         assert_eq!(needing(&store, &account), vec![s.recording_id.clone()]);
         let row = store.get_recording(&account, &s.recording_id).unwrap();
         assert_eq!(row.status, RecordingStatus::Recovering);
-        assert!(row.duration_secs > 0.0, "duration comes from the audio on disk");
+        assert!(
+            row.duration_secs > 0.0,
+            "duration comes from the audio on disk"
+        );
     }
 
     /// Audit finding 3, case 2: the insert at capture start failed, so the
@@ -410,13 +443,25 @@ mod tests {
         let s = finished_session(&recordings, &account);
         assert!(store.get_recording(&account, &s.recording_id).is_err());
 
-        let queued = reconcile_finished_sessions(&store, &account, &recordings, &finalized_sessions(&recordings), |_| false);
+        let queued = reconcile_finished_sessions(
+            &store,
+            &account,
+            &recordings,
+            &finalized_sessions(&recordings),
+            |_| false,
+        );
 
         assert_eq!(queued, 1);
         assert_eq!(needing(&store, &account), vec![s.recording_id.clone()]);
         // A second launch finds nothing new.
         assert_eq!(
-            reconcile_finished_sessions(&store, &account, &recordings, &finalized_sessions(&recordings), |_| false),
+            reconcile_finished_sessions(
+                &store,
+                &account,
+                &recordings,
+                &finalized_sessions(&recordings),
+                |_| false
+            ),
             0
         );
     }
@@ -435,7 +480,14 @@ mod tests {
             .insert_recording(&discarded.recording_id, &account, "dir", 1_000, None)
             .unwrap();
         store
-            .finish_recording(&account, &discarded.recording_id, 2_000, 1.0, false, RecordingStatus::Done)
+            .finish_recording(
+                &account,
+                &discarded.recording_id,
+                2_000,
+                1.0,
+                false,
+                RecordingStatus::Done,
+            )
             .unwrap();
 
         let live_id = live.recording_id.clone();
@@ -450,11 +502,17 @@ mod tests {
         assert_eq!(queued, 0);
         assert!(needing(&store, &account).is_empty());
         assert_eq!(
-            store.get_recording(&account, &live.recording_id).unwrap().status,
+            store
+                .get_recording(&account, &live.recording_id)
+                .unwrap()
+                .status,
             RecordingStatus::Recording
         );
         assert_eq!(
-            store.get_recording(&account, &discarded.recording_id).unwrap().status,
+            store
+                .get_recording(&account, &discarded.recording_id)
+                .unwrap()
+                .status,
             RecordingStatus::Done
         );
     }
@@ -463,10 +521,22 @@ mod tests {
     fn a_row_whose_audio_is_gone_is_marked_failed_not_left_recording() {
         let (store, account, _dir, recordings) = setup();
         store
-            .insert_recording("019a8c1e-7b3a-7c2d-9f41-0123456789ab", &account, "dir", 1_000, None)
+            .insert_recording(
+                "019a8c1e-7b3a-7c2d-9f41-0123456789ab",
+                &account,
+                "dir",
+                1_000,
+                None,
+            )
             .unwrap();
         assert_eq!(
-            reconcile_finished_sessions(&store, &account, &recordings, &finalized_sessions(&recordings), |_| false),
+            reconcile_finished_sessions(
+                &store,
+                &account,
+                &recordings,
+                &finalized_sessions(&recordings),
+                |_| false
+            ),
             0
         );
         let row = store
@@ -486,7 +556,9 @@ mod tests {
         let mut m = ov_audio::Manifest::new(id.into(), account.clone(), 16_000, 1_000);
         m.status = ov_audio::SessionStatus::Finalized;
         m.store(&dir).unwrap();
-        store.insert_recording(id, &account, "dir", 1_000, None).unwrap();
+        store
+            .insert_recording(id, &account, "dir", 1_000, None)
+            .unwrap();
         let queued = reconcile_finished_sessions(
             &store,
             &account,

@@ -9,9 +9,8 @@ description = "OnlyVoice ASR: on-device engines, checksummed model manager, conf
 # Engines: whisper.cpp (Metal) + ONNX (Parakeet). MIT, extracted from Handy.
 transcribe-rs = { version = "0.3.11", features = ["onnx", "whisper-cpp", "whisper-metal"] }
 thiserror = "2"
-# Model downloads only — the ONLY networked dependency in the workspace, used
-# solely by explicit download commands (DECISIONS #3/#9).
-ureq = "3"
+# Checksums for the pinned model files. No network library here: models are
+# downloaded by the ov-bench tool (DECISIONS #3/#9).
 sha2 = "0.10"
 
 [dev-dependencies]

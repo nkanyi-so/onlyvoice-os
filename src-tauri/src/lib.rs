@@ -11,6 +11,7 @@
 
 mod discard;
 mod pipeline;
+mod rewrite;
 mod state;
 mod sync;
 mod ui;
@@ -23,11 +24,19 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use state::AppState;
 
 const HOTKEY: &str = "alt+space";
-/// Same gesture with ⇧ held: the stop routes to the review window.
-const FORCE_REVIEW_HOTKEY: &str = "shift+alt+space";
+/// Same gesture with ⇧ held: that one take is a Rewrite.
+const REWRITE_HOTKEY: &str = "shift+alt+space";
 /// A press-release shorter than this is a tap (toggle mode); longer is
 /// hold-to-talk (release stops).
 const HOLD_THRESHOLD_MS: u128 = 600;
+
+fn stop_kind(shifted: bool) -> pipeline::Stop {
+    if shifted {
+        pipeline::Stop::Rewrite
+    } else {
+        pipeline::Stop::Normal
+    }
+}
 
 pub fn run() {
     tauri::Builder::default()
@@ -53,8 +62,9 @@ pub fn run() {
                         return;
                     }
                     let state = app.state::<AppState>();
-                    // ⇧⌥Space is the "force review" variant (VERIFY §4).
-                    let forced = shortcut
+                    // ⇧⌥Space makes this one take a Rewrite, whether ⇧ is
+                    // held when the take starts or when it stops.
+                    let shifted = shortcut
                         .mods
                         .contains(tauri_plugin_global_shortcut::Modifiers::SHIFT);
                     state.hotkey_down.store(
@@ -65,17 +75,16 @@ pub fn run() {
                         ShortcutState::Pressed => {
                             if state.is_recording() {
                                 // Tap-toggle: a second press stops.
-                                pipeline::stop_and_process(app.clone(), forced);
+                                pipeline::stop_and_process(app.clone(), stop_kind(shifted));
                             } else {
-                                pipeline::start_recording(app.clone());
+                                pipeline::start_recording(app.clone(), shifted);
                             }
                         }
                         ShortcutState::Released => {
                             // Hold-to-talk: releasing after a real hold stops.
-                            if state.is_recording()
-                                && state.press_elapsed_ms() > HOLD_THRESHOLD_MS
+                            if state.is_recording() && state.press_elapsed_ms() > HOLD_THRESHOLD_MS
                             {
-                                pipeline::stop_and_process(app.clone(), forced);
+                                pipeline::stop_and_process(app.clone(), stop_kind(shifted));
                             }
                         }
                     }
@@ -90,8 +99,10 @@ pub fn run() {
             ui::ui_recording_detail,
             ui::ui_save_transcript_edit,
             ui::ui_save_polish_edit,
-            ui::ui_run_action,
             ui::ui_repolish,
+            ui::ui_rewrite,
+            ui::ui_rewrite_key_set,
+            ui::ui_rewrite_key_clear,
             ui::ui_corrections,
             ui::ui_set_correction,
             ui::ui_learn_from_history,
@@ -133,7 +144,7 @@ pub fn run() {
                         return;
                     };
                     if state.is_recording() {
-                        pipeline::stop_and_process(h.clone(), false);
+                        pipeline::stop_and_process(h.clone(), pipeline::Stop::Normal);
                         let _ = h.emit("ov://notice", "Recording stopped for sleep — audio saved");
                     }
                 });
@@ -199,9 +210,9 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "toggle" => {
                         if app.state::<AppState>().is_recording() {
-                            pipeline::stop_and_process(app.clone(), false);
+                            pipeline::stop_and_process(app.clone(), pipeline::Stop::Normal);
                         } else {
-                            pipeline::start_recording(app.clone());
+                            pipeline::start_recording(app.clone(), false);
                         }
                     }
                     // No-ops when nothing is being recorded.
@@ -240,7 +251,7 @@ pub fn run() {
             }
 
             app.global_shortcut().register(HOTKEY)?;
-            app.global_shortcut().register(FORCE_REVIEW_HOTKEY)?;
+            app.global_shortcut().register(REWRITE_HOTKEY)?;
             Ok(())
         })
         .run(tauri::generate_context!())

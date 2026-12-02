@@ -5,10 +5,10 @@
 //! swappable; the shipped default is chosen by the own-voice WER benchmark
 //! (`ov-bench`), not by leaderboard folklore.
 //!
-//! Network policy (DECISIONS #3/#9): transcription itself NEVER touches the
-//! network. The only networked code in this crate — and in the whole
-//! workspace — is [`models::download`], invoked explicitly, verifying a
-//! pinned SHA-256 for every file before it is trusted.
+//! Network policy (DECISIONS #3/#9): nothing in this crate can touch the
+//! network — it has no network library in its dependency tree. Models are
+//! fetched by the `ov_bench --download` tool in the `ov-bench` crate, which
+//! verifies each file against the SHA-256 pinned in [`models::MODELS`].
 
 pub mod disfluency;
 pub mod engine;
@@ -20,7 +20,7 @@ pub mod wer;
 pub use disfluency::strip_disfluencies;
 pub use engine::{AsrEngine, AsrResult, AsrSegment, EngineId};
 pub use gate::{analyze_audio, gate, AudioStats, GateFlag};
-pub use models::{download, is_installed, ModelFile, ModelSpec, MODELS};
+pub use models::{is_installed, ModelFile, ModelSpec, MODELS};
 pub use vocab::{apply_corrections, is_auto_applicable, mine_corrections, MinedRule};
 pub use wer::wer;
 
@@ -60,8 +60,6 @@ pub enum AsrError {
     Engine(String),
     #[error("model not installed: {0} (run the model download first)")]
     NotInstalled(String),
-    #[error("download failed: {0}")]
-    Download(String),
     #[error("checksum mismatch for {file}: expected {expected}, got {actual}")]
     Checksum {
         file: String,
