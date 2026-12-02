@@ -30,6 +30,8 @@ export default function Hud() {
   const [insertedInto, setInsertedInto] = useState<string | null>(null);
   const [discardedId, setDiscardedId] = useState<string | null>(null);
   const [paused, setPaused] = useState<boolean>(false);
+  // True while the take being recorded will be sent for a Rewrite.
+  const [rewriteTake, setRewriteTake] = useState<boolean>(false);
   const pausedAtRef = useRef<number>(0);
   const startRef = useRef<number>(0);
   const flagTimer = useRef<number | undefined>(undefined);
@@ -82,6 +84,11 @@ export default function Hud() {
         await listen<{ recording_id: string }>("ov://discarded", (e) => {
           // Arrives once the take is safely closed on disk; Undo needs it.
           setDiscardedId(e.payload.recording_id);
+        }),
+      );
+      push(
+        await listen<string>("ov://take-level", (e) => {
+          setRewriteTake(e.payload === "rewrite");
         }),
       );
       push(
@@ -189,7 +196,7 @@ export default function Hud() {
             <span className="label">
               {phase === "recording" && (
                 <>
-                  {paused ? "Paused" : "Listening"}
+                  {paused ? "Paused" : rewriteTake ? "Listening · Rewrite" : "Listening"}
                   <span className="time">{mm}:{ss}</span>
                 </>
               )}
@@ -208,12 +215,15 @@ export default function Hud() {
           {flag}
         </div>
       ) : (
-        phase === "recording" && (
+        phase === "recording" &&
+        (rewriteTake ? (
+          <div className="hint">text of this take will go to Claude</div>
+        ) : (
           <div className="hint">
             <kbd>⌥P</kbd> {paused ? "resume" : "pause"} · <kbd>esc</kbd> discard ·{" "}
             <kbd>⌥⌫</kbd> restart
           </div>
-        )
+        ))
       )}
     </div>
   );

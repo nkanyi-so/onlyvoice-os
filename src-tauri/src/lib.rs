@@ -77,13 +77,7 @@ pub fn run() {
                                 // Tap-toggle: a second press stops.
                                 pipeline::stop_and_process(app.clone(), stop_kind(shifted));
                             } else {
-                                state
-                                    .take_rewrite
-                                    .store(shifted, std::sync::atomic::Ordering::SeqCst);
-                                pipeline::start_recording(app.clone());
-                                if shifted {
-                                    let _ = app.emit("ov://level", "rewrite");
-                                }
+                                pipeline::start_recording(app.clone(), shifted);
                             }
                         }
                         ShortcutState::Released => {
@@ -218,7 +212,7 @@ pub fn run() {
                         if app.state::<AppState>().is_recording() {
                             pipeline::stop_and_process(app.clone(), pipeline::Stop::Normal);
                         } else {
-                            pipeline::start_recording(app.clone());
+                            pipeline::start_recording(app.clone(), false);
                         }
                     }
                     // No-ops when nothing is being recorded.

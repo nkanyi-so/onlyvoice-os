@@ -28,6 +28,32 @@ pub enum Level {
     Rewrite,
 }
 
+/// Whether the take being captured right now was asked to be a Rewrite.
+///
+/// A Rewrite sends text off this Mac, so this must never carry from one
+/// take into the next. Every start sets it, whatever started the take, and
+/// every way a take ends clears it.
+#[derive(Debug, Default)]
+pub struct TakeFlag(std::sync::atomic::AtomicBool);
+
+impl TakeFlag {
+    /// A take has started. Called for every start, so a take that was not
+    /// asked to be a Rewrite always overwrites whatever was there.
+    pub fn begin(&self, rewrite: bool) {
+        self.0.store(rewrite, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The take was stopped: read the answer and clear it.
+    pub fn finish(&self) -> bool {
+        self.0.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The take was thrown away, or never started.
+    pub fn abandon(&self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Polish rows whose prompt version starts with this are rewrites.
 const REWRITE_VERSION_PREFIX: &str = "rewrite-";
 
@@ -76,6 +102,17 @@ impl RewriteKey {
         self
     }
 
+    /// The Keychain already holds the key. If the old file is still there
+    /// with that same key (an earlier delete failed), delete it now.
+    fn remove_leftover_file(&self, key: &str) {
+        let Some(path) = self.legacy_file.as_ref() else {
+            return;
+        };
+        if std::fs::read_to_string(path).is_ok_and(|text| text.trim() == key) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     /// Move a key left in the legacy file into the Keychain. The file is
     /// deleted only after the Keychain has handed the same key back.
     fn import_legacy_file(&self) -> Option<String> {
@@ -100,13 +137,22 @@ impl RewriteKey {
             return known;
         }
         // The Keychain may show a prompt; no lock is held while it does.
+        // That means a `set` or `clear` can finish first; its answer is
+        // newer than this read and must win.
         let found = match self.secrets.get() {
-            Ok(Some(key)) => Some(key),
+            Ok(Some(key)) => {
+                self.remove_leftover_file(&key);
+                Some(key)
+            }
             Ok(None) => self.import_legacy_file(),
             // A Keychain that cannot be read is not a reason to touch the file.
             Err(_) => None,
         };
-        *self.cached.lock_safe() = Some(found.clone());
+        let mut cached = self.cached.lock_safe();
+        if let Some(newer) = cached.clone() {
+            return newer;
+        }
+        *cached = Some(found.clone());
         found
     }
 
@@ -251,6 +297,29 @@ mod tests {
         assert!(!ov_polish::POLISH_PROMPT_VERSION.starts_with(REWRITE_VERSION_PREFIX));
     }
 
+    /// The leak the flag exists to prevent: ⇧ start, discard, then a start
+    /// that did not ask for a Rewrite.
+    #[test]
+    fn a_rewrite_request_never_carries_into_the_next_take() {
+        let flag = TakeFlag::default();
+        flag.begin(true);
+        flag.abandon(); // Esc
+        flag.begin(false); // started from the menu
+        assert!(!flag.finish());
+
+        // A start that failed leaves nothing behind either.
+        flag.begin(true);
+        flag.abandon();
+        assert!(!flag.finish());
+
+        // Asked for, stopped, and the next plain take is not a Rewrite.
+        flag.begin(true);
+        assert!(flag.finish());
+        assert!(!flag.finish());
+        flag.begin(false);
+        assert!(!flag.finish());
+    }
+
     #[test]
     fn with_no_key_nothing_is_sent_and_clean_is_used() {
         let stored = RefCell::new(false);
@@ -294,6 +363,26 @@ mod tests {
             key.secrets.get().unwrap().as_deref(),
             Some("sk-ant-api03-abcdefghijklmnop")
         );
+    }
+
+    #[test]
+    fn a_key_file_left_behind_is_deleted_once_the_keychain_has_the_same_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("anthropic_key");
+        std::fs::write(&file, "sk-ant-api03-abcdefghijklmnop\n").unwrap();
+        let secrets = MemorySecrets::default();
+        secrets.set("sk-ant-api03-abcdefghijklmnop").unwrap();
+        let key = RewriteKey::new(Box::new(secrets)).with_legacy_file(file.clone());
+        assert!(key.is_present());
+        assert!(!file.exists());
+
+        // A file holding some other key is not ours to delete.
+        std::fs::write(&file, "sk-ant-api03-a-different-key-000").unwrap();
+        let secrets = MemorySecrets::default();
+        secrets.set("sk-ant-api03-abcdefghijklmnop").unwrap();
+        let key = RewriteKey::new(Box::new(secrets)).with_legacy_file(file.clone());
+        assert!(key.is_present());
+        assert!(file.exists());
     }
 
     #[test]

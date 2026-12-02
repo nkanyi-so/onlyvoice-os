@@ -75,7 +75,7 @@ pub fn hud_hide(app: &AppHandle) {
 
 #[tauri::command]
 pub fn cmd_start(app: AppHandle) {
-    start_recording(app);
+    start_recording(app, false);
 }
 
 #[tauri::command]

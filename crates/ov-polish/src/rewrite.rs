@@ -125,6 +125,9 @@ impl AnthropicClient {
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(std::time::Duration::from_secs(REWRITE_TIMEOUT_SECS)))
                 .max_redirects(0)
+                // Never through a proxy from the environment: that would be a
+                // third host.
+                .proxy(None)
                 .build()
                 .into(),
         }
@@ -140,6 +143,9 @@ impl AnthropicClient {
         self.agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(secs)))
             .max_redirects(0)
+            // Never through a proxy from the environment: that would be a
+            // third host.
+            .proxy(None)
             .build()
             .into();
         self
@@ -174,8 +180,15 @@ fn is_loopback_http(base: &str) -> bool {
         return false;
     };
     let authority = rest.split('/').next().unwrap_or_default();
-    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
-    host == "127.0.0.1" || host == "localhost"
+    // "user@host" would put the real host after the "@".
+    if authority.contains('@') {
+        return false;
+    }
+    let (host, port_ok) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().is_ok()),
+        None => (authority, true),
+    };
+    port_ok && (host == "127.0.0.1" || host == "localhost")
 }
 
 #[derive(Debug, Clone)]
@@ -438,6 +451,9 @@ mod tests {
             "https://example.com",
             "http://127.0.0.1.evil.example:80",
             "http://localhost.evil.example",
+            "http://127.0.0.1:80@evil.example",
+            "http://localhost@evil.example",
+            "http://127.0.0.1:port",
             "https://127.0.0.1:443",
         ] {
             let refused = std::panic::catch_unwind(|| {

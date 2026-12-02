@@ -19,7 +19,9 @@ use crate::sync::LockExt;
 
 // ── recording lifecycle ────────────────────────────────────────────────────
 
-pub fn start_recording(app: AppHandle) {
+/// Start a take. `rewrite` says whether this one take was asked to be a
+/// Rewrite (⇧ with the hotkey); every other way of starting passes false.
+pub fn start_recording(app: AppHandle, rewrite: bool) {
     let state = app.state::<AppState>();
     let mut slot = state.recorder.lock_safe();
     if slot.is_some() {
@@ -56,7 +58,12 @@ pub fn start_recording(app: AppHandle) {
             state
                 .hud_fault
                 .store(false, std::sync::atomic::Ordering::SeqCst);
+            // Set on every start, so an earlier ⇧ can never carry over.
+            state.take_rewrite.begin(rewrite);
             let _ = app.emit("ov://state", "recording");
+            // The pill says, while recording, that this take's text will
+            // leave the Mac.
+            let _ = app.emit("ov://take-level", if rewrite { "rewrite" } else { "clean" });
             hud_show(&app);
 
             // Forward recorder events to the UI (levels throttled).
@@ -125,6 +132,7 @@ pub fn start_recording(app: AppHandle) {
             });
         }
         Err(e) => {
+            state.take_rewrite.abandon();
             let _ = app.emit("ov://notice", format!("Can't record: {e}"));
         }
     }
@@ -236,6 +244,9 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
     // A restart keeps the original keypress time: in hold-to-talk the key is
     // still down, and its release must stop the new take.
     let held_since = state.pressed_at.lock_safe().take();
+    // Cleared whatever happens next. A discard ends the request; a restart
+    // hands it to the take that replaces this one.
+    let restart_as_rewrite = state.take_rewrite.finish() && restart;
     let key_was_down = state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
     *state.take_started_at.lock_safe() = None;
     *state.paused_since.lock_safe() = None;
@@ -291,7 +302,8 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
         if restart {
             // Sequential on purpose: the old capture is fully closed before
             // the microphone is opened again.
-            start_recording(app.clone());
+            // Starting over is the same take again, so it keeps its level.
+            start_recording(app.clone(), restart_as_rewrite);
             // Settle the shortcuts whatever happened: if the new take could
             // not start, Esc and friends must be handed back to other apps.
             sync_recording_controls(&app);
@@ -405,9 +417,7 @@ pub fn stop_and_process(app: AppHandle, how: Stop) {
     let state = app.state::<AppState>();
     // ⇧ at the start or at the stop makes this one take a Rewrite. The flag
     // is cleared here so it never carries into the next take.
-    let started_as_rewrite = state
-        .take_rewrite
-        .swap(false, std::sync::atomic::Ordering::SeqCst);
+    let started_as_rewrite = state.take_rewrite.finish();
     let level = if how == Stop::Rewrite || started_as_rewrite {
         Level::Rewrite
     } else {

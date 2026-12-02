@@ -65,8 +65,8 @@ pub struct AppState {
     /// The Rewrite API key. Not read here: the Keychain is asked the first
     /// time a Rewrite is wanted.
     pub rewrite_key: crate::rewrite::RewriteKey,
-    /// Whether the take being captured was started with ⇧ held (Rewrite).
-    pub take_rewrite: std::sync::atomic::AtomicBool,
+    /// Whether the take being captured was asked to be a Rewrite.
+    pub take_rewrite: crate::rewrite::TakeFlag,
 }
 
 impl AppState {
@@ -158,7 +158,7 @@ impl AppState {
                     None => key,
                 }
             },
-            take_rewrite: std::sync::atomic::AtomicBool::new(false),
+            take_rewrite: crate::rewrite::TakeFlag::default(),
         })
     }
 

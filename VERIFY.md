@@ -56,6 +56,7 @@ Statuses last reviewed: 2 December 2026.
 - **[built and tested]** Polish backend dead → the client fails fast and cleanly. *(`dead_backend_fails_fast_and_cleanly`)*
 - **[built and tested]** **Rewrite:** the request holds the model, a token limit, the fixed prompt and the transcript text, and nothing else; it goes only to `api.anthropic.com` and follows no redirect. *(`ov-polish/src/rewrite.rs`: `the_request_on_the_wire_holds_text_only` reads the request off a socket, plus 10 more)*
 - **[built and tested]** **A rewrite goes through the checker with the formatting rule replaced by stripping stray markdown.** One that passes is used; one that is rejected is stored with the reason and the take stays at Clean; with no key nothing is sent. *(`src-tauri/src/rewrite.rs`: `a_rewrite_that_passes_is_used_and_stored_without_issues`, `a_rewrite_that_carries_out_the_request_is_set_aside_and_kept`, `with_no_key_nothing_is_sent_and_clean_is_used`, `clean_and_rewrite_rows_are_told_apart_by_prompt_version`)*
+- **[built and tested]** **A Rewrite request never carries from one take into the next:** every start sets it and every ending clears it. *(`a_rewrite_request_never_carries_into_the_next_take`. The wiring of that flag into the hotkey, tray and discard paths is untested.)*
 - **[built, untested]** Rewrite against the real API, and the ⇧ hotkey that asks for it. *(No automated test calls the hosted model.)*
 - **[built, untested]** Polish failure, a polish the checker holds back, or a missed deadline → the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed). After an error or a missed deadline, polish is retried in the background; a held-back polish on the insert path is not retried.
 
@@ -75,9 +76,9 @@ Statuses last reviewed: 2 December 2026.
 
 ## 5. Security
 
-- **[not built]** Egress audit test (an instrumented run showing connections only to localhost).
+- **[not built]** Egress audit test (an instrumented run showing connections only to the two hosts in DECISIONS #3).
 - **[built and tested]** The polish client refuses any non-loopback host and never follows a redirect. *(`ov-polish/src/client.rs`, 5 tests)*
-- **[built and tested]** The Rewrite key lives in the Keychain and is read only when a Rewrite is wanted. A Keychain that fails reads as "no key". A key left in the old file is moved in and the file deleted only after the Keychain hands the same key back. *(`src-tauri/src/rewrite.rs`: `a_failing_keychain_reads_as_no_key`, `a_key_file_is_moved_into_the_keychain_and_then_deleted`, `a_key_file_is_kept_when_the_keychain_cannot_take_it`. The real Keychain calls in `ov-mac/src/keychain.rs` are untested.)*
+- **[built and tested]** The Rewrite key lives in the Keychain and is read only when a Rewrite is wanted or settings are opened, never at launch or on the recording path. A Keychain that fails reads as "no key". A key left in the old file is moved in and the file deleted only after the Keychain hands the same key back. *(`src-tauri/src/rewrite.rs`: `a_failing_keychain_reads_as_no_key`, `a_key_file_is_moved_into_the_keychain_and_then_deleted`, `a_key_file_is_kept_when_the_keychain_cannot_take_it`. The real Keychain calls in `ov-mac/src/keychain.rs` are untested.)*
 - **[built and tested]** Launch does not depend on the Keychain: the default account is a plain database row with no key. *(`default_account_is_created_once`, `an_account_from_an_earlier_version_is_still_the_default`)*
 - **[built, untested]** No transcript or inserted text is logged. *(The app crate writes no logs at all; no test enforces it.)*
 - **[built and tested]** Model downloads verify checksums; a tampered file is rejected. *(`tampered_file_is_rejected`)*

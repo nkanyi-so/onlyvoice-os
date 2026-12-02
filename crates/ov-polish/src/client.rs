@@ -24,6 +24,9 @@ fn agent_with_timeout(secs: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(secs)))
         .max_redirects(0)
+        // Never through a proxy from the environment: that would be a
+        // third host.
+        .proxy(None)
         .build()
         .into()
 }
