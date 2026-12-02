@@ -2,14 +2,17 @@
 name = "ov-bench"
 version = "0.1.0"
 edition = "2021"
-description = "OnlyVoice measurement harness: engine A/B over real recordings"
+description = "OnlyVoice command-line tools: model download, benchmarks, fixture recording"
+
+# Every command-line tool lives here, one binary each (src/bin/):
+#   ov_bench           download speech models; WER benchmark over fixtures
+#   ov_compare         engine comparison over the user's own recordings
+#   ov_transcribe      transcribe one recorded session
+#   ov_record_fixture  record a benchmark fixture through the capture core
 
 [dependencies]
 ov-asr = { path = "../ov-asr" }
 ov-store = { path = "../ov-store" }
 ov-audio = { path = "../ov-audio" }
 serde_json = "1"
-
-[[bin]]
-name = "ov_ab"
-path = "src/main.rs"
+uuid = { version = "1", features = ["v7"] }

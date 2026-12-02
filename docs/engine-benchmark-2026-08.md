@@ -5,7 +5,7 @@ benchmark winner; result recorded in the repo". The previous default
 (Parakeet int8) was never measured — it was an assumption carried from the
 research phase, and measuring reversed it.
 
-Method: `crates/ov-bench` (`ov_ab`) transcribes the author's own recordings
+Method: `crates/ov-bench` (`ov_compare`) transcribes the author's own recordings
 with each installed engine. Ground truth is scarce, so three signals are used
 together. The strongest is the **term scorecard**: every correction the author
 has made in the review window is a known-correct answer, so counting how often
@@ -16,7 +16,7 @@ out — only vocabulary items (proper nouns, long rare terms) are scored.
 Reproduce:
 
 ```sh
-./target/release/ov_ab \
+./target/release/ov_compare \
   --db "$HOME/Library/Application Support/com.onlyvoice.app/onlyvoice.db" \
   --models-dir "$HOME/Library/Application Support/com.onlyvoice.app/models" \
   --recordings "$HOME/Library/Application Support/com.onlyvoice.app/recordings" \
