@@ -1,4 +1,4 @@
-# VERIFY — OnlyVoice OS
+# VERIFY — OnlyVoice
 
 "Done" for any iteration means every applicable criterion below holds. The reviewer subagent judges against this file; a FAIL is binding.
 

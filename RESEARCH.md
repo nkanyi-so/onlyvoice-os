@@ -1,4 +1,4 @@
-# OnlyVoice OS — Landscape Research (July 2026)
+# OnlyVoice — Landscape Research (July 2026)
 
 Research phase for a personal, Wispr-Flow-class dictation tool: laptop-first (macOS), iPhone secondary.
 Compiled 2026-07-31 from five parallel investigations: the `onlyvoice` and `onlyvoice-web` repos, Wispr Flow + competitors, cloud STT providers (retention policies verified against current official docs), and local/on-device models.
