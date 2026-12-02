@@ -2707,7 +2707,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.19",
  "transcribe-rs",
- "ureq",
 ]
 
 [[package]]
@@ -2733,6 +2732,7 @@ dependencies = [
  "ov-audio",
  "ov-store",
  "serde_json",
+ "ureq",
  "uuid",
 ]
 
@@ -2746,6 +2746,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "security-framework",
  "thiserror 2.0.19",
 ]
 

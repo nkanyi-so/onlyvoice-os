@@ -62,6 +62,11 @@ pub struct AppState {
     /// auto-hide so "Retry now" stays reachable until acted on.
     pub hud_fault: std::sync::atomic::AtomicBool,
     sleep_observer: Mutex<Option<ov_mac::SleepObserver>>,
+    /// The Rewrite API key. Not read here: the Keychain is asked the first
+    /// time a Rewrite is wanted.
+    pub rewrite_key: crate::rewrite::RewriteKey,
+    /// Whether the take being captured was asked to be a Rewrite.
+    pub take_rewrite: crate::rewrite::TakeFlag,
 }
 
 impl AppState {
@@ -144,6 +149,16 @@ impl AppState {
             review_target: Mutex::new(None),
             hud_fault: std::sync::atomic::AtomicBool::new(false),
             sleep_observer: Mutex::new(None),
+            rewrite_key: {
+                let key = crate::rewrite::RewriteKey::new(Box::new(ov_mac::Keychain));
+                match std::env::var_os("HOME") {
+                    Some(home) => key.with_legacy_file(
+                        std::path::Path::new(&home).join(".config/onlyvoice-eval/anthropic_key"),
+                    ),
+                    None => key,
+                }
+            },
+            take_rewrite: crate::rewrite::TakeFlag::default(),
         })
     }
 

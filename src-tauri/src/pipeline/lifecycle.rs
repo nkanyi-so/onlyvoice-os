@@ -13,12 +13,15 @@ use super::delivery::process_session;
 use super::housekeeping::{finish_or_register, purge_expired_discards};
 use super::{hud_hide, hud_show};
 use crate::discard;
+use crate::rewrite::Level;
 use crate::state::AppState;
 use crate::sync::LockExt;
 
 // ── recording lifecycle ────────────────────────────────────────────────────
 
-pub fn start_recording(app: AppHandle) {
+/// Start a take. `rewrite` says whether this one take was asked to be a
+/// Rewrite (⇧ with the hotkey); every other way of starting passes false.
+pub fn start_recording(app: AppHandle, rewrite: bool) {
     let state = app.state::<AppState>();
     let mut slot = state.recorder.lock_safe();
     if slot.is_some() {
@@ -55,7 +58,12 @@ pub fn start_recording(app: AppHandle) {
             state
                 .hud_fault
                 .store(false, std::sync::atomic::Ordering::SeqCst);
+            // Set on every start, so an earlier ⇧ can never carry over.
+            state.take_rewrite.begin(rewrite);
             let _ = app.emit("ov://state", "recording");
+            // The pill says, while recording, that this take's text will
+            // leave the Mac.
+            let _ = app.emit("ov://take-level", if rewrite { "rewrite" } else { "clean" });
             hud_show(&app);
 
             // Forward recorder events to the UI (levels throttled).
@@ -80,10 +88,7 @@ pub fn start_recording(app: AppHandle) {
                             let _ = fwd.emit("ov://notice", format!("Input → {device}"));
                         }
                         RecorderEvent::Fault { message } => {
-                            let _ = fwd.emit(
-                                "ov://notice",
-                                format!("Audio saved — {message}"),
-                            );
+                            let _ = fwd.emit("ov://notice", format!("Audio saved — {message}"));
                         }
                         RecorderEvent::Stopped { .. } => break,
                         _ => {}
@@ -107,7 +112,7 @@ pub fn start_recording(app: AppHandle) {
                 };
                 if finished {
                     if state.is_recording() {
-                        stop_and_process(watch.clone(), false);
+                        stop_and_process(watch.clone(), Stop::Normal);
                     }
                     return;
                 }
@@ -121,12 +126,13 @@ pub fn start_recording(app: AppHandle) {
                     .is_some_and(|t| t.elapsed() >= MAX_PAUSE);
                 if paused_too_long {
                     let _ = watch.emit("ov://notice", "Paused for 5 minutes — recording saved");
-                    stop_and_process(watch.clone(), true);
+                    stop_and_process(watch.clone(), Stop::Fault);
                     return;
                 }
             });
         }
         Err(e) => {
+            state.take_rewrite.abandon();
             let _ = app.emit("ov://notice", format!("Can't record: {e}"));
         }
     }
@@ -142,7 +148,12 @@ pub fn stop_for_quit(app: &AppHandle) {
     };
     if let Ok(summary) = recorder.stop() {
         let store = state.store.lock_safe();
-        finish_or_register(&store, &state.account_id, &summary, RecordingStatus::Transcribing);
+        finish_or_register(
+            &store,
+            &state.account_id,
+            &summary,
+            RecordingStatus::Transcribing,
+        );
     }
 }
 
@@ -233,6 +244,9 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
     // A restart keeps the original keypress time: in hold-to-talk the key is
     // still down, and its release must stop the new take.
     let held_since = state.pressed_at.lock_safe().take();
+    // Cleared whatever happens next. A discard ends the request; a restart
+    // hands it to the take that replaces this one.
+    let restart_as_rewrite = state.take_rewrite.finish() && restart;
     let key_was_down = state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
     *state.take_started_at.lock_safe() = None;
     *state.paused_since.lock_safe() = None;
@@ -276,7 +290,10 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
             Err(e) => {
                 // The row stays `recording`; the next launch picks it up.
                 state.release(&stopping_id);
-                let _ = app.emit("ov://notice", format!("Stop failed ({e}) — audio is on disk"));
+                let _ = app.emit(
+                    "ov://notice",
+                    format!("Stop failed ({e}) — audio is on disk"),
+                );
             }
         }
         let _ = app.emit("ov://history-changed", ());
@@ -285,7 +302,8 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
         if restart {
             // Sequential on purpose: the old capture is fully closed before
             // the microphone is opened again.
-            start_recording(app.clone());
+            // Starting over is the same take again, so it keeps its level.
+            start_recording(app.clone(), restart_as_rewrite);
             // Settle the shortcuts whatever happened: if the new take could
             // not start, Esc and friends must be handed back to other apps.
             sync_recording_controls(&app);
@@ -296,10 +314,10 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
                 // Hold-to-talk, and the key came up while the old take was
                 // closing: that release found nothing to stop, so honour it
                 // now rather than record with nobody holding the key.
-                let released_meanwhile = key_was_down
-                    && !state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
+                let released_meanwhile =
+                    key_was_down && !state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
                 if released_meanwhile {
-                    stop_and_process(app.clone(), false);
+                    stop_and_process(app.clone(), Stop::Normal);
                 }
             } else {
                 let _ = app.emit("ov://state", "idle");
@@ -310,8 +328,10 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
 
         std::thread::sleep(Duration::from_secs(5));
         let state = app.state::<AppState>();
-        let superseded =
-            state.hud_discard_seq.load(std::sync::atomic::Ordering::SeqCst) != seq;
+        let superseded = state
+            .hud_discard_seq
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != seq;
         if !superseded
             && !state.is_recording()
             && !state.hud_fault.load(std::sync::atomic::Ordering::SeqCst)
@@ -337,7 +357,11 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
             return Err("that recording isn't discarded".into());
         }
         store
-            .set_recording_status(&state.account_id, &recording_id, RecordingStatus::Transcribing)
+            .set_recording_status(
+                &state.account_id,
+                &recording_id,
+                RecordingStatus::Transcribing,
+            )
             .map_err(|e| e.to_string())?;
         rec
     };
@@ -354,7 +378,16 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
     }
     let _ = app.emit("ov://history-changed", ());
     std::thread::spawn(move || {
-        process_session(&app, &rec.id, rec.duration_secs, None, rec.faulted, true, true);
+        process_session(
+            &app,
+            &rec.id,
+            rec.duration_secs,
+            None,
+            rec.faulted,
+            true,
+            Level::Clean,
+            true,
+        );
         if !app.state::<AppState>().is_recording() {
             let _ = app.emit("ov://state", "idle");
         }
@@ -368,8 +401,29 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
     Ok(())
 }
 
-pub fn stop_and_process(app: AppHandle, force_review: bool) {
+/// Why a take is being stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// The user stopped it.
+    Normal,
+    /// The user stopped it with ⇧ held: this take is a Rewrite.
+    Rewrite,
+    /// The recorder gave up (microphone gone, disk write failed). The text
+    /// goes to the window, never straight into another app.
+    Fault,
+}
+
+pub fn stop_and_process(app: AppHandle, how: Stop) {
     let state = app.state::<AppState>();
+    // ⇧ at the start or at the stop makes this one take a Rewrite. The flag
+    // is cleared here so it never carries into the next take.
+    let started_as_rewrite = state.take_rewrite.finish();
+    let level = if how == Stop::Rewrite || started_as_rewrite {
+        Level::Rewrite
+    } else {
+        Level::Clean
+    };
+    let force_review = how == Stop::Fault;
     let Some(recorder) = state.recorder.lock_safe().take() else {
         return;
     };
@@ -390,14 +444,22 @@ pub fn stop_and_process(app: AppHandle, force_review: bool) {
             Err(e) => {
                 // The row stays `recording`; the next launch picks it up.
                 state.release(&stopping_id);
-                let _ = app.emit("ov://notice", format!("Stop failed ({e}) — audio is on disk"));
+                let _ = app.emit(
+                    "ov://notice",
+                    format!("Stop failed ({e}) — audio is on disk"),
+                );
                 let _ = app.emit("ov://state", "idle");
                 return;
             }
         };
         {
             let store = state.store.lock_safe();
-            finish_or_register(&store, &state.account_id, &summary, RecordingStatus::Transcribing);
+            finish_or_register(
+                &store,
+                &state.account_id,
+                &summary,
+                RecordingStatus::Transcribing,
+            );
         }
         process_session(
             &app,
@@ -406,6 +468,7 @@ pub fn stop_and_process(app: AppHandle, force_review: bool) {
             target,
             summary.faulted,
             force_review,
+            level,
             true,
         );
         // Released only now: until the transcript is stored the row still

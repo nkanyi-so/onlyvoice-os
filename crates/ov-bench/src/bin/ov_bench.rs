@@ -10,7 +10,8 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use ov_asr::{download, is_installed, wer, AsrEngine, EngineId, MODELS};
+use ov_asr::{is_installed, wer, AsrEngine, EngineId, MODELS};
+use ov_bench::download;
 
 fn main() {
     if let Err(e) = run() {

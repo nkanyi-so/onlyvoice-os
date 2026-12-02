@@ -1,7 +1,7 @@
 // Main window: History (design surface 03), Review (02), Settings (04).
 // Every surface states the same fact once, quietly: the recording is already
 // on disk, and the audio stays on this Mac.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
@@ -31,6 +31,10 @@ type Detail = {
   polish_model: string | null;
   polish_latency_ms: number | null;
   polish_issues: string | null;
+  rewrite_id: string | null;
+  rewrite: string | null;
+  rewrite_model: string | null;
+  rewrite_issues: string | null;
 };
 
 type Settings = {
@@ -42,6 +46,8 @@ type Settings = {
   polish_model: string;
   polish_model_running: string;
   ollama_available: boolean;
+  rewrite_model: string;
+  rewrite_available: boolean;
   hotkey: string;
   account_name: string;
 };
@@ -322,11 +328,8 @@ function Review({
   const hasPolish = detail.polish !== null && !polishHeld;
   const primary = hasPolish ? detail.polish ?? "" : detail.transcript ?? "";
   const [text, setText] = useState(primary);
-  const [actionOut, setActionOut] = useState<{ kind: string; text: string } | null>(null);
-  const [actionBusy, setActionBusy] = useState<string | null>(null);
   useEffect(() => {
     setText(hasPolish ? detail.polish ?? "" : detail.transcript ?? "");
-    setActionOut(null);
     setPolishing(false); // a swapped-in recording starts with a clean chip
   }, [detail]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -413,16 +416,10 @@ function Review({
     await invoke("ui_delete_recording", { id: r.id }).catch((e) => flash(String(e)));
     back();
   };
-  const runAction = async (kind: string, label: string) => {
-    setActionBusy(kind);
-    try {
-      const out = await invoke<string>("ui_run_action", { id: r.id, action: kind });
-      setActionOut({ kind: label, text: out });
-    } catch (e) {
-      flash(String(e));
-    } finally {
-      setActionBusy(null);
-    }
+  const rewrite = async () => {
+    await invoke("ui_rewrite", { id: r.id })
+      .then(() => flash("Rewriting… (text of this take is sent to Claude)"))
+      .catch((e) => flash(String(e)));
   };
 
   useEffect(() => {
@@ -432,13 +429,6 @@ function Review({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-
-  const ACTIONS: Array<[string, string]> = [
-    ["summary", "Summary"],
-    ["key_points", "Key Points"],
-    ["action_items", "Action Items"],
-    ["email_draft", "Email Draft"],
-  ];
 
   return (
     <main className="content">
@@ -512,38 +502,34 @@ function Review({
         <button onClick={repolish} disabled={detail.transcript === null}>
           Re-polish
         </button>
+        <button onClick={rewrite} disabled={detail.transcript === null}>
+          Rewrite
+        </button>
         <button className="danger" onClick={del}>
           Delete…
         </button>
       </div>
-      <div className="actions actions-llm">
-        <span className="llm-label">Generate</span>
-        {ACTIONS.map(([kind, label]) => (
+      {detail.rewrite !== null && (
+        <details className="rejected" open={!detail.rewrite_issues}>
+          <summary>
+            {detail.rewrite_issues ? "Rewrite set aside" : "Rewrite"}{" "}
+            <span className="dim2">
+              {detail.rewrite_issues
+                ? `stayed at Clean — ${detail.rewrite_issues}`
+                : `by ${detail.rewrite_model}. This rewrite sent text to Claude. Audio stayed here.`}
+            </span>
+          </summary>
+          <p>{detail.rewrite}</p>
           <button
-            key={kind}
-            disabled={actionBusy !== null || detail.transcript === null}
-            onClick={() => runAction(kind, label)}
+            className="linklike"
+            onClick={async () => {
+              await invoke("ui_copy", { text: detail.rewrite });
+              flash("Copied");
+            }}
           >
-            {actionBusy === kind ? "…" : label}
+            copy
           </button>
-        ))}
-      </div>
-      {actionOut && (
-        <div className="pane actionout">
-          <div className="pane-head">
-            <span>{actionOut.kind}</span>
-            <button
-              className="linklike"
-              onClick={async () => {
-                await invoke("ui_copy", { text: actionOut.text });
-                flash("Copied");
-              }}
-            >
-              copy
-            </button>
-          </div>
-          <p className="actionout-text">{actionOut.text}</p>
-        </div>
+        </details>
       )}
       <button className="linklike" onClick={reload}>
         refresh
@@ -563,13 +549,71 @@ type CorrectionRow = {
   auto_applicable: boolean;
 };
 
+function RewriteKeyField({
+  hasKey,
+  flash,
+  onChange,
+}: {
+  hasKey: boolean;
+  flash: (m: string) => void;
+  onChange: () => void;
+}) {
+  const [key, setKey] = useState<string>("");
+  return (
+    <form
+      className="model-field"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!key.trim()) return;
+        await invoke("ui_rewrite_key_set", { key })
+          .then(() => flash("Key saved in your Keychain"))
+          .catch((err) => flash(String(err)));
+        setKey("");
+        onChange();
+      }}
+    >
+      <label htmlFor="rewrite-key" className="dim">
+        Anthropic API key (kept in your Keychain, never shown again)
+      </label>
+      <div className="dict-add model-field-row">
+        <input
+          id="rewrite-key"
+          type="password"
+          value={key}
+          placeholder={hasKey ? "A key is saved" : "Paste a key"}
+          onChange={(e) => setKey(e.target.value)}
+          spellCheck={false}
+          autoComplete="off"
+        />
+        <button type="submit" disabled={!key.trim()}>
+          Save
+        </button>
+        {hasKey && (
+          <button
+            type="button"
+            onClick={async () => {
+              await invoke("ui_rewrite_key_clear").catch((err) => flash(String(err)));
+              onChange();
+            }}
+          >
+            Remove
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
 function PolishModelField({
   current,
   onSave,
+  label = "Model (any local Ollama model; applies on next launch)",
 }: {
   current: string;
   onSave: (model: string) => void;
+  label?: string;
 }) {
+  const fieldId = useId();
   const [model, setModel] = useState<string>(current);
   useEffect(() => setModel(current), [current]);
   const dirty = model.trim() !== "" && model.trim() !== current;
@@ -581,12 +625,12 @@ function PolishModelField({
         if (dirty) onSave(model.trim());
       }}
     >
-      <label htmlFor="polish-model" className="dim">
-        Model (any local Ollama model; applies on next launch)
+      <label htmlFor={fieldId} className="dim">
+        {label}
       </label>
       <div className="dict-add model-field-row">
         <input
-          id="polish-model"
+          id={fieldId}
           value={model}
           onChange={(e) => setModel(e.target.value)}
           spellCheck={false}
@@ -636,7 +680,7 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
         <h2>Hotkey</h2>
         <p>
           Hold <kbd>{settings.hotkey}</kbd> to dictate; tap to toggle for long
-          memos. Remapping arrives with a later phase.
+          memos. Add <kbd>⇧</kbd> to make that one take a Rewrite.
         </p>
       </section>
 
@@ -749,6 +793,23 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
             </button>
           ))}
         </div>
+      </section>
+
+      <section>
+        <h2>Rewrite</h2>
+        <p className="dim">
+          Rewrite sends the text of one take to Claude (api.anthropic.com) when
+          you ask for it. Audio never leaves this Mac.{" "}
+          {settings.rewrite_available
+            ? "A key is saved in your Keychain."
+            : "No API key saved: Rewrite is unavailable and Clean is used."}
+        </p>
+        <RewriteKeyField hasKey={settings.rewrite_available} flash={flash} onChange={load} />
+        <PolishModelField
+          label="Rewrite model"
+          current={settings.rewrite_model}
+          onSave={(v) => set("rewrite_model", v)}
+        />
       </section>
 
       <section>
@@ -900,9 +961,9 @@ function SettingsView({ flash }: { flash: (m: string) => void }) {
               <td>transcript text, loopback only</td>
             </tr>
             <tr>
-              <td>huggingface.co</td>
-              <td>model downloads (explicit, checksummed)</td>
-              <td>nothing sent</td>
+              <td>api.anthropic.com</td>
+              <td>Rewrite — only for a take you choose to rewrite</td>
+              <td>transcript text of that take, never audio</td>
             </tr>
           </tbody>
         </table>

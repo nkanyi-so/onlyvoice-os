@@ -6,16 +6,22 @@
 //! polish can NEVER block delivery — if the model is missing, slow, or its
 //! output fails the deterministic gate, the raw transcript ships instead.
 //!
-//! Network: localhost Ollama only (one of the three DECISIONS #9-allowed
-//! egress paths). Nothing here can reach beyond 127.0.0.1.
+//! Network: the local polish talks to Ollama on 127.0.0.1 only. The one
+//! exception in the whole app is [`rewrite`]: when the owner asks for a
+//! Rewrite, the transcript text of that take goes to api.anthropic.com
+//! (DECISIONS #3/#9: text only, explicit, the owner's own key).
 
 pub mod client;
 pub mod gate;
 pub mod prompts;
+pub mod rewrite;
 
 pub use client::OllamaClient;
 pub use gate::{bigram_fidelity, vet_polish, PolishIssue};
-pub use prompts::{Action, POLISH_PROMPT_VERSION};
+pub use prompts::POLISH_PROMPT_VERSION;
+pub use rewrite::{
+    rewrite, AnthropicClient, RewriteOutcome, DEFAULT_REWRITE_MODEL, REWRITE_PROMPT_VERSION,
+};
 
 #[derive(thiserror::Error, Debug)]
 pub enum PolishError {
@@ -90,25 +96,10 @@ pub fn polish_with_deadline(
     })
 }
 
-/// Run a one-shot action (summary, key points, …) over transcript text.
-pub fn run_action(client: &OllamaClient, action: Action, text: &str) -> Result<String> {
-    run_action_with_deadline(client, action, text, None)
-}
-
-/// Action with a caller-chosen deadline — interactive UI paths use a shorter
-/// one than the background default so a wedged backend can't pin a spinner
-/// for minutes.
-pub fn run_action_with_deadline(
-    client: &OllamaClient,
-    action: Action,
-    text: &str,
-    timeout_secs: Option<u64>,
-) -> Result<String> {
-    let user = prompts::build_action_message(action.instruction(), text);
-    let out = match timeout_secs {
-        Some(t) => client.generate_with_deadline(prompts::SYSTEM_PROMPT, &user, t)?,
-        None => client.generate(prompts::SYSTEM_PROMPT, &user)?,
-    };
+/// Name a recording from its text: one short line, from the local model.
+pub fn title(client: &OllamaClient, text: &str) -> Result<String> {
+    let user = prompts::build_title_message(text);
+    let out = client.generate(prompts::SYSTEM_PROMPT, &user)?;
     if out.trim().is_empty() {
         return Err(PolishError::Empty);
     }

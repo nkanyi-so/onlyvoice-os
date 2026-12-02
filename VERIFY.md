@@ -35,7 +35,7 @@ Statuses last reviewed: 2 December 2026.
 - **[built and tested]** **Write failure mid-recording:** the recorder faults with an event, never silently, and the audio before the fault is recoverable. *(`write_failure_faults_cleanly_with_events`)*
 - **[built and tested]** **Device change:** the microphone disappearing mid-recording rebuilds the source and keeps the session. *(`device_loss_rebuilds_and_session_survives`, with a mock source)*
 - **[built, untested]** **Sleep:** lid close during recording stops the recording cleanly and keeps it. *(handler in `src-tauri/src/lib.rs`)*
-- **[not built]** **No network in the capture path:** a test asserting the capture → transcribe → deliver flow opens no non-local connection.
+- **[built and tested]** **The capture and transcription path cannot open a network connection.** Proved by construction: no network crate is in the runtime dependency closure of `ov-audio`, `ov-store`, `ov-asr` or `ov-mac`, their source names no socket type, and the app code that starts, stops and recovers a recording names no network client. *(`src-tauri/tests/no_network_in_capture_path.rs`, 4 tests. This is a structural check, not a traffic capture.)*
 
 ## 2. Transcription quality
 
@@ -54,6 +54,10 @@ Statuses last reviewed: 2 December 2026.
 - **[not built]** LLM entailment judge (no polished output adds a fact).
 - **[built and tested]** Spoken requests and instructions are polished as content, never carried out or answered. *(`ov-polish/tests/live_ollama.rs`, by hand)*
 - **[built and tested]** Polish backend dead → the client fails fast and cleanly. *(`dead_backend_fails_fast_and_cleanly`)*
+- **[built and tested]** **Rewrite:** the request holds the model, a token limit, the fixed prompt and the transcript text, and nothing else; it goes only to `api.anthropic.com` and follows no redirect. *(`ov-polish/src/rewrite.rs`: `the_request_on_the_wire_holds_text_only` reads the request off a socket, plus 10 more)*
+- **[built and tested]** **A rewrite goes through the checker with the formatting rule replaced by stripping stray markdown.** One that passes is used; one that is rejected is stored with the reason and the take stays at Clean; with no key nothing is sent. *(`src-tauri/src/rewrite.rs`: `a_rewrite_that_passes_is_used_and_stored_without_issues`, `a_rewrite_that_carries_out_the_request_is_set_aside_and_kept`, `with_no_key_nothing_is_sent_and_clean_is_used`, `clean_and_rewrite_rows_are_told_apart_by_prompt_version`)*
+- **[built and tested]** **A Rewrite request never carries from one take into the next:** every start sets it and every ending clears it. *(`a_rewrite_request_never_carries_into_the_next_take`. The wiring of that flag into the hotkey, tray and discard paths is untested.)*
+- **[built, untested]** Rewrite against the real API, and the ⇧ hotkey that asks for it. *(No automated test calls the hosted model.)*
 - **[built, untested]** Polish failure, a polish the checker holds back, or a missed deadline → the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed). After an error or a missed deadline, polish is retried in the background; a held-back polish on the insert path is not retried.
 
 ## 4. Delivery and UX
@@ -62,7 +66,7 @@ Statuses last reviewed: 2 December 2026.
 - **[not built]** Accessibility-API insertion as a middle tier.
 - **[built and tested]** Clipboard restore after a paste: every item is put back, with every type that hands over its bytes, byte for byte. A failed paste restores at once, and a copy made by anything else in the meantime is never overwritten. *(`ov-mac/src/insert.rs`: `every_item_and_type_is_restored_byte_for_byte`, `a_real_pasteboard_round_trips_every_item_and_type`, `a_failed_paste_restores_before_reporting_the_error`, `a_copy_made_while_the_paste_settles_is_not_overwritten`)* Limits: the restore runs a fixed 300 ms after the paste keystroke, so an app slower than that pastes the old clipboard; a type an app provides lazily and then fails to deliver is dropped; and a very large copy makes each insert slower, because it is read in full first.
 - **[built and tested]** The dictated item is marked `org.nspasteboard.TransientType`, so clipboard managers that honour the marker do not record dictations. *(`the_target_app_sees_the_dictation_marked_transient`)*
-- **[built and tested]** Adaptive routing: under the threshold → insert; over → review; the modifier forces review; a flagged or faulted recording never inserts on its own. *(`route_tests` in `src-tauri/src/pipeline/delivery.rs`, 8 tests)*
+- **[built and tested]** Adaptive routing: under the threshold → insert; over → review; a flagged or faulted recording never inserts on its own. (⇧ no longer forces review; it makes the take a Rewrite.) *(`route_tests` in `src-tauri/src/pipeline/delivery.rs`, 8 tests)*
 - **[not built]** A scripted latency run. The numbers below are measurements, not a gate:
   - Transcription of a 23–27 s recording with the default engine: 1.5–2.0 s (`docs/engine-benchmark-2026-08.md`).
   - Polish for recordings of 45 s or less: median 5.3 s over 125 stored polishes; 5.0 s median and 10.6 s worst over 7 in `docs/polish-comparison-2026-12.md`. Polish has a 10 s deadline on the insert path; past it the raw transcript is inserted.
@@ -72,9 +76,9 @@ Statuses last reviewed: 2 December 2026.
 
 ## 5. Security
 
-- **[not built]** Egress audit test (an instrumented run showing connections only to localhost).
+- **[not built]** Egress audit test (an instrumented run showing connections only to the two hosts in DECISIONS #3).
 - **[built and tested]** The polish client refuses any non-loopback host and never follows a redirect. *(`ov-polish/src/client.rs`, 5 tests)*
-- **[not built]** Cloud text actions with the owner's key, and the request-capture test for them.
+- **[built and tested]** The Rewrite key lives in the Keychain and is read only when a Rewrite is wanted or settings are opened, never at launch or on the recording path. A Keychain that fails reads as "no key". A key left in the old file is moved in and the file deleted only after the Keychain hands the same key back. *(`src-tauri/src/rewrite.rs`: `a_failing_keychain_reads_as_no_key`, `a_key_file_is_moved_into_the_keychain_and_then_deleted`, `a_key_file_is_kept_when_the_keychain_cannot_take_it`. The real Keychain calls in `ov-mac/src/keychain.rs` are untested.)*
 - **[built and tested]** Launch does not depend on the Keychain: the default account is a plain database row with no key. *(`default_account_is_created_once`, `an_account_from_an_earlier_version_is_still_the_default`)*
 - **[built, untested]** No transcript or inserted text is logged. *(The app crate writes no logs at all; no test enforces it.)*
 - **[built and tested]** Model downloads verify checksums; a tampered file is rejected. *(`tampered_file_is_rejected`)*

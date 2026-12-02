@@ -9,6 +9,7 @@ use ov_mac::{frontmost_app, insert_text, FrontmostApp, InsertMethod, MacError};
 use ov_store::RecordingStatus;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::rewrite::{Attempt, Level};
 use crate::state::{AppState, EngineSlot};
 use crate::sync::LockExt;
 
@@ -22,7 +23,7 @@ const ENGINE_WAIT: Duration = Duration::from_secs(180);
 pub enum Route {
     /// Paste at the cursor of the app the user dictated in.
     Insert,
-    /// Open the review window (long / suspect / forced).
+    /// Open the review window (long, suspect, or one the app must show).
     Review,
     /// Leave on the clipboard with a notice (app switched mid-transcription).
     Clipboard,
@@ -111,6 +112,7 @@ pub fn process_session(
     target: Option<FrontmostApp>,
     faulted: bool,
     force_review: bool,
+    level: Level,
     deliver: bool,
 ) {
     let state = app.state::<AppState>();
@@ -166,7 +168,10 @@ pub fn process_session(
     let corrections: Vec<ov_asr::MinedRule> = {
         let store = state.store.lock_safe();
         store
-            .list_corrections(&state.account_id, Some(ov_store::CorrectionStatus::Approved))
+            .list_corrections(
+                &state.account_id,
+                Some(ov_store::CorrectionStatus::Approved),
+            )
             .unwrap_or_default()
             .into_iter()
             .map(|c| ov_asr::MinedRule {
@@ -193,7 +198,9 @@ pub fn process_session(
             &result
                 .segments
                 .iter()
-                .map(|s| serde_json::json!({"start_s": s.start_s, "end_s": s.end_s, "text": s.text}))
+                .map(
+                    |s| serde_json::json!({"start_s": s.start_s, "end_s": s.end_s, "text": s.text}),
+                )
                 .collect::<Vec<_>>(),
         )
         .ok();
@@ -206,7 +213,12 @@ pub fn process_session(
                 segments.as_deref(),
             )
             .ok();
-        let title: String = result.text.split_whitespace().take(7).collect::<Vec<_>>().join(" ");
+        let title: String = result
+            .text
+            .split_whitespace()
+            .take(7)
+            .collect::<Vec<_>>()
+            .join(" ");
         if !title.is_empty() {
             let _ = store.set_recording_title(&state.account_id, recording_id, &title);
         }
@@ -270,7 +282,14 @@ pub fn process_session(
             if let Some((Route::Review, _)) = route {
                 open_review(app, recording_id, target);
             }
-            polish_in_background(app, recording_id, transcript_id, result.text.clone(), dictionary);
+            polish_in_background(
+                app,
+                recording_id,
+                transcript_id,
+                result.text.clone(),
+                dictionary,
+                level,
+            );
         }
         Some((route, now_front)) => {
             // Insert/Clipboard: one short-deadline polish attempt inline.
@@ -305,6 +324,26 @@ pub fn process_session(
                         // Cold model / hiccup: raw ships now, polish lands in
                         // history shortly.
                         retry_in_background = true;
+                    }
+                }
+            }
+            // A Rewrite take: the hosted model gets the transcript text, with
+            // a short limit so the insert is not held up. Whatever goes
+            // wrong, the Clean text above is what gets delivered.
+            if level == Level::Rewrite {
+                let _ = app.emit("ov://state", "rewriting");
+                match rewrite_and_store(
+                    &state,
+                    &transcript_id,
+                    &result.text,
+                    Some(DELIVERY_REWRITE_DEADLINE_SECS),
+                ) {
+                    Attempt::Used(text) => delivery_text = text,
+                    Attempt::SetAside(_) => {
+                        let _ = app.emit("ov://notice", "Rewrite set aside — Clean used");
+                    }
+                    Attempt::Unavailable(why) => {
+                        let _ = app.emit("ov://notice", format!("{why} — Clean used"));
                     }
                 }
             }
@@ -368,12 +407,14 @@ pub fn process_session(
                 Route::Review => unreachable!("handled above"),
             }
             if retry_in_background {
+                // The rewrite (if any) already ran above; only Clean is owed.
                 polish_in_background(
                     app,
                     recording_id,
                     transcript_id,
                     result.text.clone(),
                     dictionary,
+                    Level::Clean,
                 );
             } else {
                 title_in_background(app, recording_id, delivery_text);
@@ -389,7 +430,10 @@ pub fn process_session(
 /// it failed, the recording stays `Failed` with no transcript: its audio is
 /// kept and the next launch transcribes it again. The text is still
 /// delivered now, because the speaker is waiting for it.
-pub(super) fn status_after_transcription(transcript_stored: bool, chunk_gaps: u32) -> RecordingStatus {
+pub(super) fn status_after_transcription(
+    transcript_stored: bool,
+    chunk_gaps: u32,
+) -> RecordingStatus {
     if transcript_stored && chunk_gaps == 0 {
         RecordingStatus::Done
     } else {
@@ -400,6 +444,46 @@ pub(super) fn status_after_transcription(transcript_stored: bool, chunk_gaps: u3
 /// Delivery-path polish deadline: warm ≈1.5s fits easily; a cold model blows
 /// it and degrades to raw + background retry instead of stalling the insert.
 const DELIVERY_POLISH_DEADLINE_SECS: u64 = 10;
+
+/// Limit for a rewrite on the insert path. The comparison measured 2 to 3
+/// seconds for short takes; past this the Clean text is inserted.
+const DELIVERY_REWRITE_DEADLINE_SECS: u64 = 15;
+
+/// Ask the hosted model to rewrite `raw` and store what comes back as a
+/// polish row against the transcript: a rewrite that passed the checker
+/// with no issues, one it rejected with the reasons (kept for viewing).
+/// No lock is held while the request runs. With no key, nothing is sent.
+pub(crate) fn rewrite_and_store(
+    state: &AppState,
+    transcript_id: &Option<String>,
+    raw: &str,
+    deadline_secs: Option<u64>,
+) -> Attempt {
+    let model = {
+        let store = state.store.lock_safe();
+        crate::rewrite::model_setting(&store, &state.account_id)
+    };
+    let client = state.rewrite_key.get().map(|key| {
+        let client = ov_polish::AnthropicClient::new(&key, &model);
+        match deadline_secs {
+            Some(secs) => client.with_timeout(secs),
+            None => client,
+        }
+    });
+    crate::rewrite::attempt(client.as_ref(), raw, friendly_issues, |outcome, issues| {
+        let Some(tid) = transcript_id else { return };
+        let store = state.store.lock_safe();
+        let _ = store.insert_polish(
+            &state.account_id,
+            tid,
+            outcome.prompt_version,
+            &outcome.model,
+            &outcome.text,
+            issues,
+            Some(outcome.latency_ms),
+        );
+    })
+}
 
 /// Visible to ui.rs (ui_repolish) without widening store_polish itself.
 pub fn store_polish_public(
@@ -459,6 +543,7 @@ fn polish_in_background(
     transcript_id: Option<String>,
     raw: String,
     dictionary: Vec<String>,
+    level: Level,
 ) {
     let app = app.clone();
     let recording_id = recording_id.to_string();
@@ -498,6 +583,21 @@ fn polish_in_background(
                 serde_json::json!({ "recording_id": recording_id, "state": outcome_state }),
             );
         }
+        if level == Level::Rewrite {
+            let _ = app.emit(
+                "ov://rewrite",
+                serde_json::json!({ "recording_id": recording_id, "state": "start" }),
+            );
+            let result = rewrite_and_store(&state, &transcript_id, &raw, None);
+            if let Attempt::Unavailable(why) = &result {
+                let _ = app.emit("ov://notice", format!("{why} — Clean used"));
+            }
+            let _ = app.emit(
+                "ov://rewrite",
+                serde_json::json!({ "recording_id": recording_id, "state": result.status() }),
+            );
+            let _ = app.emit("ov://history-changed", ());
+        }
         run_title(&app, &recording_id, &best_text);
     });
 }
@@ -516,7 +616,7 @@ fn run_title(app: &AppHandle, recording_id: &str, text: &str) {
     if !polish_enabled(&state) || !state.polish.available() {
         return;
     }
-    if let Ok(title) = ov_polish::run_action(&state.polish, ov_polish::Action::Title, text) {
+    if let Ok(title) = ov_polish::title(&state.polish, text) {
         let clean = title.lines().next().unwrap_or_default().trim().to_string();
         if !clean.is_empty() && clean.split_whitespace().count() <= 12 {
             let store = state.store.lock_safe();
@@ -526,7 +626,6 @@ fn run_title(app: &AppHandle, recording_id: &str, text: &str) {
         }
     }
 }
-
 
 pub(crate) fn polish_enabled(state: &AppState) -> bool {
     state
@@ -589,7 +688,10 @@ mod status_tests {
     #[test]
     fn done_needs_a_stored_transcript_and_whole_audio() {
         assert_eq!(status_after_transcription(true, 0), RecordingStatus::Done);
-        assert_eq!(status_after_transcription(false, 0), RecordingStatus::Failed);
+        assert_eq!(
+            status_after_transcription(false, 0),
+            RecordingStatus::Failed
+        );
         assert_eq!(status_after_transcription(true, 2), RecordingStatus::Failed);
     }
 
@@ -600,9 +702,18 @@ mod status_tests {
     fn a_recording_whose_transcript_was_not_stored_keeps_its_audio_and_is_retried() {
         let store = Store::open_in_memory().unwrap();
         let account = store.ensure_default_account().unwrap().id;
-        store.insert_recording("rec", &account, "dir", 1_000, None).unwrap();
         store
-            .finish_recording(&account, "rec", 2_000, 5.0, false, RecordingStatus::Transcribing)
+            .insert_recording("rec", &account, "dir", 1_000, None)
+            .unwrap();
+        store
+            .finish_recording(
+                &account,
+                "rec",
+                2_000,
+                5.0,
+                false,
+                RecordingStatus::Transcribing,
+            )
             .unwrap();
         // The transcript insert failed, so no row exists.
         store
@@ -630,45 +741,77 @@ mod route_tests {
 
     #[test]
     fn short_clean_dictation_inserts() {
-        assert_eq!(decide_route(0, false, false, false, 8.0, 45.0, false), Route::Insert);
+        assert_eq!(
+            decide_route(0, false, false, false, 8.0, 45.0, false),
+            Route::Insert
+        );
     }
 
     #[test]
     fn long_recordings_review() {
-        assert_eq!(decide_route(0, false, false, false, 46.0, 45.0, false), Route::Review);
+        assert_eq!(
+            decide_route(0, false, false, false, 46.0, 45.0, false),
+            Route::Review
+        );
     }
 
     #[test]
     fn threshold_boundary_inserts() {
-        assert_eq!(decide_route(0, false, false, false, 45.0, 45.0, false), Route::Insert);
+        assert_eq!(
+            decide_route(0, false, false, false, 45.0, 45.0, false),
+            Route::Insert
+        );
     }
 
     #[test]
     fn suspect_text_never_auto_inserts() {
         // DECISIONS #11: flagged, faulted, or gapped transcripts get eyes.
-        assert_eq!(decide_route(0, false, true, false, 5.0, 45.0, false), Route::Review);
-        assert_eq!(decide_route(0, true, false, false, 5.0, 45.0, false), Route::Review);
-        assert_eq!(decide_route(1, false, false, false, 5.0, 45.0, false), Route::Review);
+        assert_eq!(
+            decide_route(0, false, true, false, 5.0, 45.0, false),
+            Route::Review
+        );
+        assert_eq!(
+            decide_route(0, true, false, false, 5.0, 45.0, false),
+            Route::Review
+        );
+        assert_eq!(
+            decide_route(1, false, false, false, 5.0, 45.0, false),
+            Route::Review
+        );
     }
 
     #[test]
-    fn modifier_forces_review_even_when_short_and_clean() {
-        assert_eq!(decide_route(0, false, false, true, 3.0, 45.0, false), Route::Review);
+    fn a_take_the_app_must_show_goes_to_review_even_when_short_and_clean() {
+        // Set for a take the recorder gave up on and for a recovered discard.
+        // The ⇧ modifier no longer does this: it makes the take a Rewrite.
+        assert_eq!(
+            decide_route(0, false, false, true, 3.0, 45.0, false),
+            Route::Review
+        );
     }
 
     #[test]
     fn always_review_threshold() {
-        assert_eq!(decide_route(0, false, false, false, 1.0, 0.0, false), Route::Review);
+        assert_eq!(
+            decide_route(0, false, false, false, 1.0, 0.0, false),
+            Route::Review
+        );
     }
 
     #[test]
     fn app_switch_goes_to_clipboard_not_wrong_app() {
-        assert_eq!(decide_route(0, false, false, false, 8.0, 45.0, true), Route::Clipboard);
+        assert_eq!(
+            decide_route(0, false, false, false, 8.0, 45.0, true),
+            Route::Clipboard
+        );
     }
 
     #[test]
     fn review_outranks_app_switch() {
         // A long recording that also saw an app switch still opens review.
-        assert_eq!(decide_route(0, false, false, false, 90.0, 45.0, true), Route::Review);
+        assert_eq!(
+            decide_route(0, false, false, false, 90.0, 45.0, true),
+            Route::Review
+        );
     }
 }

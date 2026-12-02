@@ -13,12 +13,14 @@ One user (the author), on an M3 MacBook Pro (16GB, macOS 14 today, macOS 26 even
 1. **Capture** — hold the hotkey (quick dictation) or toggle it (long memo). A minimal HUD pill shows live levels and elapsed time. Audio streams to disk in fsync'd chunks *as you speak* — a crash, force-quit, or power loss loses at most the last few seconds, never the recording.
 2. **Transcribe** — on-device ASR (Parakeet TDT v3 and Whisper large-v3-turbo; the primary engine is chosen empirically by benchmarking both on the author's own voice — SA English accent). A long recording is transcribed after it stops, in one pass or in chunks, at roughly 12 times real time (a 20-minute memo takes under two minutes). Confidence signals gate the output for the recording as a whole: text from silence, decoder loops and suspected truncation are flagged and never inserted on their own. *Not built: transcription while still recording, and flags per segment.*
 3. **Polish** — a local LLM (Qwen3-4B-instruct via Ollama, loopback-only) applies the versioned polish prompts (ported from the previous apps' eval-validated `v3-candidate`, with the prompt-injection guard), gated by deterministic scorers before it may replace raw text. **Polish can never block delivery**: if the model is unavailable or slow (10s delivery deadline), the transcript is delivered without polish (hesitation sounds and stutters removed, nothing else changed), the polish retries in the background after an error or a missed deadline, and any recording can be re-polished from the review window.
+
+   Every take has three levels. **As spoken** is the transcript. **Clean** is the local polish above. **Rewrite** restructures and tightens the text with a hosted model (Anthropic Messages API; the model is a setting). Rewrite is asked for per take: hold ⇧ with the hotkey, or choose it in the window. It sends the transcript text of that one take and nothing else, with the author's own key from the Keychain. Its output goes through the same checker, with the formatting rule replaced by stripping stray markdown; a rejected rewrite is kept for viewing and the take stays at Clean. With no key, Rewrite is unavailable and Clean is used.
 4. **Deliver** — adaptive by duration (default threshold 45s, configurable):
    - **Short** → insert at cursor in the frontmost app: paste (the clipboard is put back afterwards, every item and type that can be read, and the dictation is marked transient so clipboard managers skip it), with simulated keystrokes as the fallback. *Not built: Accessibility-API insertion.*
-   - **Long** → review window: raw/polished panes, edit-in-place, then Insert / Copy / Actions (summary, key points, action items, title, email draft).
+   - **Long** → review window: raw/polished panes, edit-in-place, then Insert / Copy. Each recording gets a short title from the local model.
 5. **Remember** — everything lands in local SQLite + audio files: searchable history, re-transcribe/re-polish any past recording, author-controlled retention.
 
-**Optional cloud (text only, explicit, BYOK) — not built:** heavy actions on long memos (email drafts, summaries) may call the author's own Claude/OpenAI key from the Keychain — sending transcript text only, never audio, only on explicit invocation. Default is fully local.
+**The one cloud path (text only, explicit, the author's key):** the Rewrite level. Transcript text of one take goes to `api.anthropic.com`, never audio, only when asked for. Default is fully local.
 
 ## Core entities (data model)
 
@@ -26,7 +28,8 @@ One user (the author), on an M3 MacBook Pro (16GB, macOS 14 today, macOS 26 even
 - **Chunk** — ordered audio segment (~10s, WAV) with fsync guarantee; unit of crash recovery and incremental transcription.
 - **Transcript** — raw text + per-segment timings, engine + model version. One per recording (regenerable from audio).
 - **Polish** — polished text, prompt_version, model, token/latency stats; editable (edits stored, usable as future eval ground truth). Regenerable from transcript.
-- **ActionOutput** — summary/email/etc., action type + prompt_version + model (local or BYOK-cloud).
+- **Polish** rows also hold rewrites, told apart by a prompt version starting `rewrite-`.
+- **ActionOutput** — *Not used: the table exists; the actions that wrote to it were removed in December 2026.*
 - **DictionaryEntry** — personal vocabulary (names, jargon) applied as a Whisper recognition hint and in the polish prompt.
 - **AppProfile** — per-app tone/format preset keyed on frontmost app bundle id. *Not built: the table exists and nothing reads or writes it.*
 - **Account** — the local identity that owns all of the above (every row is scoped by `account_id`). Fields: UUIDv7 id, display name, created_at. One default account is created on first launch and there is no screen to create or switch accounts. **No auth server exists**, and there is no password, keypair or Keychain entry (removed 2026-12-02, DECISIONS #19).
@@ -60,7 +63,9 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 | Full clipboard restore after a paste, with the dictation marked transient | built and tested |
 | Insertion through the Accessibility API | not built |
 | Per-app tone presets | not built |
-| Review window with editing and actions | built, untested |
+| Review window with editing | built, untested |
+| Rewrite level: request, checker, set-aside, key handling | built and tested |
+| Rewrite against the real API, and the ⇧ hotkey | built, untested |
 | Review window filling in while a memo is still transcribing | not built |
 | History search (the store query) | built and tested |
 | History and search in the window | built, untested |
@@ -69,7 +74,6 @@ Each line carries one status as of 2 December 2026: **built and tested**, **buil
 | Learned vocabulary corrections | built and tested |
 | Discard decisions and pause in the recorder | built and tested |
 | Restart, and the discard, pause and undo wiring in the app | built, untested |
-| Cloud text actions with the owner's key | not built |
 | One default local account with account-scoped data | built and tested |
 
 ## Out of scope — v1
@@ -96,4 +100,4 @@ Later (macOS 26): Apple SpeechTranscriber as a third ASR engine and Foundation M
 
 ## Security posture (summary)
 
-Default-deny egress: the app makes no network calls except (a) explicit, checksummed model downloads (a command-line tool, not the app), (b) explicit BYOK text-action calls (not built), (c) localhost Ollama. No telemetry of any kind. Inserted text is never logged. After a paste-insertion the whole clipboard is restored. Webview loads only bundled assets under strict CSP. Full detail in DECISIONS.md #9 and VERIFY.md.
+Default-deny egress: the app makes no network calls except (a) explicit, checksummed model downloads (a command-line tool, not the app), (b) the Rewrite level: transcript text of one take to `api.anthropic.com`, only when asked for, (c) localhost Ollama. No telemetry of any kind. Inserted text is never logged. After a paste-insertion the whole clipboard is restored. Webview loads only bundled assets under strict CSP. Full detail in DECISIONS.md #9 and VERIFY.md.

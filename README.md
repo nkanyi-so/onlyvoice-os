@@ -36,8 +36,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Models download to `~/Library/Application Support/com.onlyvoice.app/models`
 after `cargo build --release -p ov-bench`, via
-`./target/release/ov_bench --models-dir <dir> --download` (checksums verified). That download is the only call that leaves this Mac; the polish
-step talks to Ollama on `127.0.0.1` only and never follows redirects.
+`./target/release/ov_bench --models-dir <dir> --download` (checksums verified). The app itself talks to two hosts: Ollama on `127.0.0.1` for the local polish (Clean), and `api.anthropic.com` for the Rewrite level, which sends the transcript text of one take, never audio, and only when you ask (hold `⇧` with the hotkey, or choose Rewrite in the window). Rewrite needs your own Anthropic API key, kept in the Keychain; without one it is unavailable and Clean is used.
 
 ## Licence
 
