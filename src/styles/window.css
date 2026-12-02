@@ -70,31 +70,36 @@
   min-height: 0;
 }
 
-/* The list of takes. */
+/* The list of takes: search and the day jump on top, the way to discarded
+   takes at the bottom, and only the list between them scrolls. */
 .takes {
   flex: 1 1 260px;
   max-width: 300px;
   min-width: 240px;
   box-sizing: border-box;
-  padding: 18px 14px;
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  overflow-y: auto;
-  max-height: calc(100vh - 65px);
+  height: calc(100vh - 65px);
   position: sticky;
   top: 0;
+}
+
+.takes-top {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 14px 10px;
 }
 
 .takes-search {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 8px;
 }
 
-.takes-search input {
+.takes-search input,
+.takes-jump select {
   height: 38px;
   box-sizing: border-box;
   padding: 0 12px;
@@ -110,15 +115,97 @@
   color: var(--muted);
 }
 
+.takes-jump {
+  display: flex;
+  flex-direction: column;
+}
+
+.takes-jump {
+  position: relative;
+}
+
+.takes-jump select {
+  height: 32px;
+  font-size: 13px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+}
+
+/* Its own small arrow, in place of the system's control. */
+.takes-jump::after {
+  content: "";
+  position: absolute;
+  right: 13px;
+  top: 12px;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.takes-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 14px 10px;
+  display: flex;
+  flex-direction: column;
+  /* Sticky day headings are placed against this box. */
+  position: relative;
+}
+
+.day-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A day's heading: a rule above it, its name and how many takes, and it
+   stays at the top of the list while that day's takes scroll under it. */
 .day {
-  padding: 12px 10px 2px;
-  font-size: 12px;
-  font-weight: 500;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 14px 0 4px;
+  padding: 9px 10px 7px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.day-group:first-child .day {
+  margin-top: 0;
+  border-top-color: transparent;
+}
+
+.day-count {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 400;
   color: var(--muted);
 }
 
-.day:first-of-type {
-  padding-top: 8px;
+.takes-more {
+  margin: 12px 0 4px;
+  padding: 9px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
 }
 
 .take {
@@ -161,8 +248,9 @@
 }
 
 .takes-foot {
-  margin-top: auto;
-  padding-top: 12px;
+  flex: none;
+  padding: 8px 14px 12px;
+  border-top: 1px solid var(--line);
 }
 
 .takes-foot button {

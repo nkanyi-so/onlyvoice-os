@@ -249,6 +249,42 @@ impl Store {
         Ok(out)
     }
 
+    /// When every recording of the account started, newest first, with its
+    /// id. Small enough to read whole: the window uses it to list the days
+    /// there are takes for without loading the takes themselves.
+    pub fn recording_times(&self, account_id: &str) -> Result<Vec<(String, u64)>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, started_at_ms FROM recordings
+             WHERE account_id = ?1 ORDER BY started_at_ms DESC",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// The opening characters of a recording's latest transcript, and the
+    /// engine that made it: what a list row shows. Reads only that much, not
+    /// the whole transcript. `None` when there is no transcript, or the
+    /// recording is not this account's.
+    pub fn transcript_head(
+        &self,
+        account_id: &str,
+        recording_id: &str,
+        chars: u32,
+    ) -> Result<Option<(String, String)>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT substr(t.text, 1, ?3), t.engine FROM transcripts t
+             JOIN recordings rec ON rec.id = t.recording_id
+             WHERE t.recording_id = ?2 AND rec.account_id = ?1
+             ORDER BY t.created_at_ms DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![account_id, recording_id, chars], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
     /// Delete a recording row (cascades to transcripts/polishes/actions).
     /// Audio files are the caller's responsibility — the store never touches
     /// the filesystem.

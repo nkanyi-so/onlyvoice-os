@@ -52,12 +52,15 @@ pub fn snapshot_then_quit_if_asked(app: &AppHandle) {
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
         {
-            // Room below the page, so the last piece scrolls as far as the
-            // others instead of stopping at the end.
+            // The list of takes if there is one, else the page, with room
+            // below it so the last piece scrolls as far as the others.
             let _ = window.eval(format!(
-                "document.body.style.paddingBottom = '3000px'; window.scrollTo(0, {down});"
+                "const list = document.querySelector('.takes-list'); \
+                 if (list) {{ list.scrollTo(0, {down}); }} else {{ \
+                 document.body.style.paddingBottom = '3000px'; window.scrollTo(0, {down}); }}"
             ));
-            std::thread::sleep(Duration::from_millis(600));
+            // Time for the list to load more as its end comes into view.
+            std::thread::sleep(Duration::from_millis(1500));
         }
         let quit = app.clone();
         let asked = window.with_webview(move |webview| {

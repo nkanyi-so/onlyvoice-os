@@ -1,8 +1,9 @@
 // The main window: a header, the list of takes, and one sheet. Settings
 // replaces the two columns when open.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type Settings, type Take, type TakeDetail } from "../lib/api";
+import { daysOf } from "../lib/format";
 import { Mark } from "../ui/Mark";
 import { Sidebar } from "./Sidebar";
 import { Sheet } from "./Sheet";
@@ -11,6 +12,9 @@ import "../styles/tokens.css";
 import "../styles/window.css";
 
 type View = "words" | "settings";
+
+/** How many takes the list loads at a time. */
+const PAGE = 100;
 
 function TrustIndicator({ sent }: { sent: boolean }) {
   if (sent) {
@@ -61,6 +65,12 @@ export default function App() {
     window.location.hash.startsWith("#settings") ? "settings" : "words",
   );
   const [takes, setTakes] = useState<Take[]>([]);
+  // When every kept take started: the days to jump to, and how many takes
+  // there are in all, without loading them.
+  const [times, setTimes] = useState<number[]>([]);
+  const [discardedCount, setDiscardedCount] = useState<number>(0);
+  // Set after a jump, so the list scrolls to that day once it has loaded.
+  const [jump, setJump] = useState<{ start: number; n: number } | null>(null);
   const [search, setSearch] = useState<string>("");
   const [showDiscarded, setShowDiscarded] = useState<boolean>(false);
   const [detail, setDetail] = useState<TakeDetail | null>(null);
@@ -82,6 +92,11 @@ export default function App() {
   // Set when the user picks a take or one arrives for reading; cleared when
   // the list should fall back to "the latest take".
   const pinnedRef = useRef<boolean>(false);
+  // How far down the list reaches: a number of takes, and (after a jump to
+  // a day) the start of the earliest day it must include.
+  const limitRef = useRef<number>(PAGE);
+  const sinceRef = useRef<number | null>(null);
+  const loadingMoreRef = useRef<boolean>(false);
 
   const loadSettings = useCallback(async () => {
     // Never checks the Keychain: this runs at launch, in a hidden window.
@@ -100,19 +115,31 @@ export default function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const list = await api
-      .takes(searchRef.current, discardedRef.current)
-      .catch(() => []);
+    const searching = searchRef.current.trim() !== "";
+    const [list, kept, gone] = await Promise.all([
+      api
+        .takes(
+          searchRef.current,
+          discardedRef.current,
+          limitRef.current,
+          searching ? null : sinceRef.current,
+        )
+        .catch(() => []),
+      api.takeTimes(false).catch(() => []),
+      api.takeTimes(true).catch(() => []),
+    ]);
     setTakes(list);
+    setTimes(kept);
+    setDiscardedCount(gone.length);
     const current = openIdRef.current;
-    const stillThere = current !== null && list.some((t) => t.id === current);
     if (discardedRef.current) {
-      if (!stillThere) open(null);
+      if (current === null || !list.some((t) => t.id === current)) open(null);
       return;
     }
     // The window opens on the latest take, and follows new ones until the
-    // user picks a take themselves.
-    if (!stillThere || !pinnedRef.current) {
+    // user picks a take themselves. A picked take stays open even when it
+    // is further down than the list has loaded, or outside a search.
+    if (!pinnedRef.current) {
       const latest = list[0]?.id ?? null;
       if (latest !== current) {
         open(latest);
@@ -121,6 +148,23 @@ export default function App() {
     }
     if (current !== null) open(current);
   }, [open]);
+
+  const loadMore = useCallback(async () => {
+    if (loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    limitRef.current += PAGE;
+    await refresh();
+    loadingMoreRef.current = false;
+  }, [refresh]);
+
+  const jumpTo = useCallback(
+    async (start: number) => {
+      sinceRef.current = Math.min(sinceRef.current ?? Infinity, start);
+      await refresh();
+      setJump({ start, n: Date.now() });
+    },
+    [refresh],
+  );
 
   useEffect(() => {
     loadSettings();
@@ -158,6 +202,9 @@ export default function App() {
   useEffect(() => {
     searchRef.current = search;
     discardedRef.current = showDiscarded;
+    // A new search or view starts from the top again.
+    limitRef.current = PAGE;
+    sinceRef.current = null;
     const t = window.setTimeout(refresh, 150);
     return () => window.clearTimeout(t);
   }, [search, showDiscarded, refresh]);
@@ -168,6 +215,13 @@ export default function App() {
   };
 
   const sent = view === "words" && detail !== null && detail.rewrite_sent;
+  const searching = search.trim() !== "";
+  const days = useMemo(() => daysOf(times), [times]);
+  const hasMore = showDiscarded
+    ? false
+    : searching
+      ? takes.length >= limitRef.current
+      : takes.length < times.length;
 
   return (
     <div className="window">
@@ -207,6 +261,12 @@ export default function App() {
               setShowDiscarded(on);
             }}
             onPick={pick}
+            days={days}
+            jump={jump}
+            onJump={jumpTo}
+            hasMore={hasMore}
+            onMore={loadMore}
+            discardedCount={discardedCount}
           />
           <Sheet
             key={detail?.row.id ?? "none"}
@@ -214,7 +274,7 @@ export default function App() {
             settings={settings}
             targetName={targetName}
             hasTakes={takes.length > 0}
-            searching={search.trim() !== ""}
+            searching={searching}
             say={say}
             reload={() =>
               openIdRef.current ? open(openIdRef.current) : Promise.resolve()

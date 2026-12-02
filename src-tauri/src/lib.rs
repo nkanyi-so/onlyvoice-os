@@ -101,6 +101,7 @@ pub fn run() {
             pipeline::cmd_stop,
             pipeline::cmd_status,
             ui::ui_list_recordings,
+            ui::ui_take_times,
             ui::ui_recording_detail,
             ui::ui_save_transcript_edit,
             ui::ui_save_polish_edit,

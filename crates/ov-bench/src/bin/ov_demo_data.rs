@@ -11,7 +11,9 @@
 //! ```
 //!
 //! The second argument is local midnight today, in seconds since 1970, so
-//! the takes land under "Today" and "Yesterday".
+//! the takes land under "Today" and "Yesterday". An optional third argument
+//! adds that many earlier days of short takes, six a day, for looking at a
+//! long list.
 
 use ov_store::{CorrectionStatus, RecordingStatus, Store};
 
@@ -73,6 +75,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     };
     let midnight_ms: i64 = midnight.trim().parse::<i64>()? * 1000;
+    let earlier_days: i64 = match args.next() {
+        Some(days) => days.trim().parse()?,
+        None => 0,
+    };
     let dir = std::path::PathBuf::from(dir);
     let db = dir.join("onlyvoice.db");
     if db.exists() {
@@ -126,6 +132,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             sample.set_aside,
             Some(2400),
         )?;
+    }
+
+    // A long history: six short takes a day, from two days ago back.
+    const SUBJECTS: [&str; 6] = [
+        "Standup notes",
+        "Reply about the deploy",
+        "Ideas for the onboarding email",
+        "Reminder for the review",
+        "Notes after the call",
+        "Plan for tomorrow",
+    ];
+    for day in 2..2 + earlier_days {
+        for (n, subject) in SUBJECTS.iter().enumerate() {
+            let id = uuid::Uuid::now_v7().to_string();
+            let started_ms =
+                (midnight_ms - day * 86_400_000 + (9 * 60 + n as i64 * 75) * 60_000) as u64;
+            let secs = 20.0 + (n as f64) * 17.0;
+            let session_dir = dir.join("recordings").join(&id);
+            store.insert_recording(
+                &id,
+                &account,
+                &session_dir.to_string_lossy(),
+                started_ms,
+                None,
+            )?;
+            store.finish_recording(
+                &account,
+                &id,
+                started_ms + (secs * 1000.0) as u64,
+                secs,
+                false,
+                RecordingStatus::Done,
+            )?;
+            store.set_recording_title(&account, &id, subject)?;
+            let text = format!("{subject}, a sample take made for looking at a long list.");
+            let transcript = store.insert_transcript(&account, &id, "demo", &text, None)?;
+            store.insert_polish(
+                &account,
+                &transcript.id,
+                "demo-clean",
+                "demo",
+                &text,
+                None,
+                Some(900),
+            )?;
+        }
     }
 
     for word in [

@@ -71,15 +71,12 @@ fn row_from(
     discards: &crate::discard::Discards,
 ) -> RecordingRow {
     let discarded_at = discards.get(&r.id).copied();
-    let (first_line, engine) = store
-        .transcripts_for(account, &r.id)
-        .ok()
-        .and_then(|ts| ts.last().cloned())
-        .map(|t| {
-            let first: String = t.text.chars().take(120).collect();
-            (Some(first), Some(t.engine))
-        })
-        .unwrap_or((None, None));
+    // Only the opening of the transcript: a row shows one line, and the
+    // list can be hundreds of takes long.
+    let (first_line, engine) = match store.transcript_head(account, &r.id, 120) {
+        Ok(Some((head, engine))) => (Some(head), Some(engine)),
+        _ => (None, None),
+    };
     RecordingRow {
         id: r.id.clone(),
         title: r.title.clone(),
@@ -95,21 +92,41 @@ fn row_from(
     }
 }
 
+/// How many rows the list must ask for so that it reaches back to
+/// `since_ms`: at least `limit`, and every take that started at or after
+/// that time. `times` is newest first.
+fn rows_to_reach(times: &[u64], limit: u32, since_ms: Option<u64>) -> u32 {
+    let Some(since) = since_ms else { return limit };
+    let reaching = times.iter().take_while(|&&t| t >= since).count();
+    limit.max(u32::try_from(reaching).unwrap_or(u32::MAX))
+}
+
+/// The newest `limit` takes, or more when `since_ms` asks the list to reach
+/// back to a day further down ("jump to a day"). The window asks for a
+/// screenful and then for more as the list is scrolled.
 #[tauri::command]
 pub fn ui_list_recordings(
     app: AppHandle,
     search: Option<String>,
     limit: Option<u32>,
     discarded: Option<bool>,
+    since_ms: Option<u64>,
 ) -> Result<Vec<RecordingRow>, String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
+    let search = search.as_deref().filter(|s| !s.trim().is_empty());
+    let mut limit = limit.unwrap_or(200);
+    if since_ms.is_some() && search.is_none() {
+        let times: Vec<u64> = store
+            .recording_times(&state.account_id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(_, at)| at)
+            .collect();
+        limit = rows_to_reach(&times, limit, since_ms);
+    }
     let recs = store
-        .list_recordings(
-            &state.account_id,
-            limit.unwrap_or(200),
-            search.as_deref().filter(|s| !s.trim().is_empty()),
-        )
+        .list_recordings(&state.account_id, limit, search)
         .map_err(|e| e.to_string())?;
     // History shows kept recordings; the "Discarded" view shows only the
     // thrown-away takes that are still recoverable.
@@ -119,6 +136,24 @@ pub fn ui_list_recordings(
         .iter()
         .filter(|r| discards.contains_key(&r.id) == want_discarded)
         .map(|r| row_from(&store, &state.account_id, r, &discards))
+        .collect())
+}
+
+/// When each kept take started, newest first (or each discarded one).
+/// Numbers only: the window turns them into the list of days to jump to
+/// and knows from the count whether there are more takes to load.
+#[tauri::command]
+pub fn ui_take_times(app: AppHandle, discarded: Option<bool>) -> Result<Vec<u64>, String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock_safe();
+    let want_discarded = discarded.unwrap_or(false);
+    let discards = crate::discard::load(&store, &state.account_id);
+    Ok(store
+        .recording_times(&state.account_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|(id, _)| discards.contains_key(id) == want_discarded)
+        .map(|(_, at)| at)
         .collect())
 }
 
@@ -866,6 +901,27 @@ pub fn ui_review_insert(app: AppHandle, text: String) -> Result<(), String> {
 pub fn ui_hud_interactive(app: AppHandle, interactive: bool) {
     if let Some(w) = app.get_webview_window("hud") {
         let _ = w.set_ignore_cursor_events(!interactive);
+    }
+}
+
+#[cfg(test)]
+mod list_reach_tests {
+    use super::rows_to_reach;
+
+    /// Jumping to a day asks for every take back to that day, never fewer
+    /// than a normal screenful.
+    #[test]
+    fn the_list_reaches_back_to_the_day_asked_for() {
+        // Newest first.
+        let times = [900, 800, 700, 600, 500, 400];
+        assert_eq!(rows_to_reach(&times, 3, None), 3);
+        // Back to 500: five takes started at or after it.
+        assert_eq!(rows_to_reach(&times, 3, Some(500)), 5);
+        // A day that the screenful already covers changes nothing.
+        assert_eq!(rows_to_reach(&times, 3, Some(800)), 3);
+        // Earlier than everything: all of them.
+        assert_eq!(rows_to_reach(&times, 3, Some(0)), 6);
+        assert_eq!(rows_to_reach(&[], 3, Some(0)), 3);
     }
 }
 

@@ -70,12 +70,22 @@ export type WordFix = {
 };
 
 export const api = {
-  takes: (search: string, discarded: boolean): Promise<Take[]> =>
+  /** The newest `limit` takes; with `sinceMs`, as many as reach back to it. */
+  takes: (
+    search: string,
+    discarded: boolean,
+    limit: number,
+    sinceMs: number | null,
+  ): Promise<Take[]> =>
     invoke<Take[]>("ui_list_recordings", {
       search: search.trim() === "" ? null : search,
-      limit: 300,
+      limit,
       discarded,
+      sinceMs,
     }),
+  /** When every kept (or discarded) take started, newest first. */
+  takeTimes: (discarded: boolean): Promise<number[]> =>
+    invoke<number[]>("ui_take_times", { discarded }),
   take: (id: string): Promise<TakeDetail> =>
     invoke<TakeDetail>("ui_recording_detail", { id }),
   /** Saving an edit returns the word fixes it could make permanent. */

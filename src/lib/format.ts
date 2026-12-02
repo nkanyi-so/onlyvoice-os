@@ -23,38 +23,62 @@ export function timeOfDay(ms: number): string {
   });
 }
 
-function startOfDay(ms: number): number {
+/** Local midnight of the day `ms` falls on. */
+export function startOfDay(ms: number): number {
   const d = new Date(ms);
   d.setHours(0, 0, 0, 0);
   return d.getTime();
 }
 
-/** "Today", "Yesterday", or "Mon 30 Nov". */
+/** "Today", "Yesterday", "Mon 30 Nov", or "Mon 30 Nov 2025" for another year. */
 export function dayLabel(ms: number, now: number = Date.now()): string {
   const days = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
   if (days <= 0) return "Today";
   if (days === 1) return "Yesterday";
+  const sameYear = new Date(ms).getFullYear() === new Date(now).getFullYear();
   return new Date(ms).toLocaleDateString(undefined, {
     weekday: "short",
     day: "numeric",
     month: "short",
+    ...(sameYear ? {} : { year: "numeric" }),
   });
 }
+
+/** "December 2026". */
+export function monthLabel(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, {
+    month: "long",
+    year: "numeric",
+  });
+}
+
+export type DayGroup<T> = { start: number; day: string; items: T[] };
 
 /** Group items by day, newest day first, keeping the order within a day. */
 export function byDay<T>(
   items: T[],
   when: (item: T) => number,
   now: number = Date.now(),
-): Array<{ day: string; items: T[] }> {
-  const groups: Array<{ day: string; items: T[] }> = [];
+): Array<DayGroup<T>> {
+  const groups: Array<DayGroup<T>> = [];
   for (const item of items) {
-    const day = dayLabel(when(item), now);
+    const start = startOfDay(when(item));
     const last = groups[groups.length - 1];
-    if (last && last.day === day) last.items.push(item);
-    else groups.push({ day, items: [item] });
+    if (last && last.start === start) last.items.push(item);
+    else groups.push({ start, day: dayLabel(start, now), items: [item] });
   }
   return groups;
+}
+
+export type DayCount = { start: number; day: string; count: number };
+
+/** The days there are takes for, with how many, from their start times. */
+export function daysOf(times: number[], now: number = Date.now()): DayCount[] {
+  return byDay(times, (t) => t, now).map((g) => ({
+    start: g.start,
+    day: g.day,
+    count: g.items.length,
+  }));
 }
 
 export function audioNote(
