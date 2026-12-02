@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::delivery::process_session;
 use crate::discard;
 use crate::state::AppState;
+use crate::sync::LockExt;
 
 /// Delete discarded takes whose grace window has passed: audio directory,
 /// recording row, and the discard mark. Runs at launch and after each
@@ -15,7 +16,7 @@ use crate::state::AppState;
 pub fn purge_expired_discards(app: &AppHandle) {
     let state = app.state::<AppState>();
     let expired = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         discard::expired(&discard::load(&store, &state.account_id), ov_store::Store::now_ms())
     };
     for id in expired {
@@ -26,7 +27,7 @@ pub fn purge_expired_discards(app: &AppHandle) {
         // through the delete: a recover or re-transcribe that began since
         // the snapshot has already unmarked the take (under this same lock)
         // and must find its audio intact.
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let now = ov_store::Store::now_ms();
         let still_expired = discard::expired(&discard::load(&store, &state.account_id), now)
             .contains(&id);
@@ -76,7 +77,7 @@ pub fn recover_on_launch(app: AppHandle) {
                         format!("Recovered {} unfinished recording(s)", recovered.len()),
                     );
                 }
-                let store = state.store.lock().unwrap();
+                let store = state.store.lock_safe();
                 for r in &recovered {
                     // Row may or may not exist depending on when the crash hit.
                     if store.get_recording(&state.account_id, &r.recording_id).is_err() {
@@ -104,7 +105,7 @@ pub fn recover_on_launch(app: AppHandle) {
         }
 
         let pending = {
-            let store = state.store.lock().unwrap();
+            let store = state.store.lock_safe();
             store
                 .recordings_needing_transcription(&state.account_id)
                 .unwrap_or_default()
@@ -123,7 +124,7 @@ pub fn recover_on_launch(app: AppHandle) {
         // Retention (DECISIONS #16): audio past its window is deleted from
         // disk; transcripts stay. "0" days means keep forever.
         let retention_days: u32 = {
-            let store = state.store.lock().unwrap();
+            let store = state.store.lock_safe();
             store
                 .get_setting(&state.account_id, "audio_retention_days")
                 .ok()
@@ -133,7 +134,7 @@ pub fn recover_on_launch(app: AppHandle) {
         };
         if retention_days > 0 {
             let expired = {
-                let store = state.store.lock().unwrap();
+                let store = state.store.lock_safe();
                 store
                     .recordings_with_expired_audio(
                         &state.account_id,
@@ -148,7 +149,7 @@ pub fn recover_on_launch(app: AppHandle) {
                 // since the snapshot moves the row off 'done' and must keep
                 // its audio.
                 let still_expired = {
-                    let store = state.store.lock().unwrap();
+                    let store = state.store.lock_safe();
                     store
                         .get_recording(&state.account_id, &id)
                         .map(|r| {
@@ -164,7 +165,7 @@ pub fn recover_on_launch(app: AppHandle) {
                 if dir.exists() && std::fs::remove_dir_all(&dir).is_err() {
                     continue; // try again next launch
                 }
-                let store = state.store.lock().unwrap();
+                let store = state.store.lock_safe();
                 if store.mark_audio_deleted(&state.account_id, &id).is_ok() {
                     deleted += 1;
                 }

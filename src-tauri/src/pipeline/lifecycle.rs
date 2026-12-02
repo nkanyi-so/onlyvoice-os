@@ -14,12 +14,13 @@ use super::housekeeping::purge_expired_discards;
 use super::{hud_hide, hud_show};
 use crate::discard;
 use crate::state::AppState;
+use crate::sync::LockExt;
 
 // ── recording lifecycle ────────────────────────────────────────────────────
 
 pub fn start_recording(app: AppHandle) {
     let state = app.state::<AppState>();
-    let mut slot = state.recorder.lock().unwrap();
+    let mut slot = state.recorder.lock_safe();
     if slot.is_some() {
         return;
     }
@@ -31,7 +32,7 @@ pub fn start_recording(app: AppHandle) {
             let recording_id = recorder.recording_id().to_string();
             let session_dir = state.recordings_dir.join(&recording_id);
             {
-                let store = state.store.lock().unwrap();
+                let store = state.store.lock_safe();
                 let _ = store.insert_recording(
                     &recording_id,
                     &state.account_id,
@@ -40,10 +41,10 @@ pub fn start_recording(app: AppHandle) {
                     None,
                 );
             }
-            *state.pressed_at.lock().unwrap() = Some(Instant::now());
-            *state.take_started_at.lock().unwrap() = Some(Instant::now());
-            *state.paused_since.lock().unwrap() = None;
-            *state.discard_armed_at.lock().unwrap() = None;
+            *state.pressed_at.lock_safe() = Some(Instant::now());
+            *state.take_started_at.lock_safe() = Some(Instant::now());
+            *state.paused_since.lock_safe() = None;
+            *state.discard_armed_at.lock_safe() = None;
             *slot = Some(recorder);
             drop(slot);
             sync_recording_controls(&app);
@@ -95,7 +96,7 @@ pub fn start_recording(app: AppHandle) {
                 let state = watch.state::<AppState>();
                 // This watchdog belongs to one take; after a restart a newer
                 // take has its own.
-                let finished = match state.recorder.lock().unwrap().as_ref() {
+                let finished = match state.recorder.lock_safe().as_ref() {
                     Some(r) if r.recording_id() == watched_id => r.is_finished(),
                     Some(_) => return,
                     None => true,
@@ -112,8 +113,7 @@ pub fn start_recording(app: AppHandle) {
                 // whatever app happens to be in front five minutes later.
                 let paused_too_long = state
                     .paused_since
-                    .lock()
-                    .unwrap()
+                    .lock_safe()
                     .is_some_and(|t| t.elapsed() >= MAX_PAUSE);
                 if paused_too_long {
                     let _ = watch.emit("ov://notice", "Paused for 5 minutes — recording saved");
@@ -133,11 +133,11 @@ pub fn start_recording(app: AppHandle) {
 /// Transcribing and launch reconciliation picks it up next time).
 pub fn stop_for_quit(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let Some(recorder) = state.recorder.lock().unwrap().take() else {
+    let Some(recorder) = state.recorder.lock_safe().take() else {
         return;
     };
     if let Ok(summary) = recorder.stop() {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let _ = store.finish_recording(
             &state.account_id,
             &summary.recording_id,
@@ -164,13 +164,13 @@ const MAX_PAUSE: Duration = Duration::from_secs(5 * 60);
 /// stopping finishes the take with what was captured.
 pub fn toggle_pause(app: AppHandle) {
     let state = app.state::<AppState>();
-    let slot = state.recorder.lock().unwrap();
+    let slot = state.recorder.lock_safe();
     let Some(recorder) = slot.as_ref() else {
         return;
     };
     let now_paused = !recorder.is_paused();
     recorder.set_paused(now_paused);
-    *state.paused_since.lock().unwrap() = now_paused.then(Instant::now);
+    *state.paused_since.lock_safe() = now_paused.then(Instant::now);
     drop(slot);
     let _ = app.emit("ov://paused", now_paused);
 }
@@ -187,7 +187,7 @@ pub fn sync_recording_controls(app: &AppHandle) {
         let Some(state) = app.try_state::<AppState>() else {
             return;
         };
-        let mut registered = state.controls_registered.lock().unwrap();
+        let mut registered = state.controls_registered.lock_safe();
         let want = state.is_recording();
         if want == *registered {
             return;
@@ -211,11 +211,11 @@ pub fn sync_recording_controls(app: &AppHandle) {
 /// the take stays recoverable for `discard::GRACE_MS` — see `discard`.
 pub fn discard_recording(app: AppHandle, restart: bool) {
     let state = app.state::<AppState>();
-    let Some(recorded) = state.take_started_at.lock().unwrap().map(|t| t.elapsed()) else {
+    let Some(recorded) = state.take_started_at.lock_safe().map(|t| t.elapsed()) else {
         return;
     };
     {
-        let mut armed = state.discard_armed_at.lock().unwrap();
+        let mut armed = state.discard_armed_at.lock_safe();
         match discard::decide_press(recorded, armed.map(|t| t.elapsed())) {
             discard::Press::Discard => *armed = None,
             discard::Press::Ignore => return,
@@ -230,15 +230,15 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
             }
         }
     }
-    let Some(recorder) = state.recorder.lock().unwrap().take() else {
+    let Some(recorder) = state.recorder.lock_safe().take() else {
         return;
     };
     // A restart keeps the original keypress time: in hold-to-talk the key is
     // still down, and its release must stop the new take.
-    let held_since = state.pressed_at.lock().unwrap().take();
+    let held_since = state.pressed_at.lock_safe().take();
     let key_was_down = state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
-    *state.take_started_at.lock().unwrap() = None;
-    *state.paused_since.lock().unwrap() = None;
+    *state.take_started_at.lock_safe() = None;
+    *state.paused_since.lock_safe() = None;
     let seq = state
         .hud_discard_seq
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -257,7 +257,7 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
         match recorder.stop() {
             Ok(summary) => {
                 {
-                    let store = state.store.lock().unwrap();
+                    let store = state.store.lock_safe();
                     // `Done` with no transcript: launch reconciliation only
                     // picks up non-terminal rows, so a discarded take is
                     // never transcribed behind the user's back.
@@ -297,7 +297,7 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
             sync_recording_controls(&app);
             if state.is_recording() {
                 if let Some(held_since) = held_since {
-                    *state.pressed_at.lock().unwrap() = Some(held_since);
+                    *state.pressed_at.lock_safe() = Some(held_since);
                 }
                 // Hold-to-talk, and the key came up while the old take was
                 // closing: that release found nothing to stop, so honour it
@@ -335,7 +335,7 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
 pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     let rec = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let rec = store
             .get_recording(&state.account_id, &recording_id)
             .map_err(|e| e.to_string())?;
@@ -376,12 +376,12 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
 
 pub fn stop_and_process(app: AppHandle, force_review: bool) {
     let state = app.state::<AppState>();
-    let Some(recorder) = state.recorder.lock().unwrap().take() else {
+    let Some(recorder) = state.recorder.lock_safe().take() else {
         return;
     };
-    *state.pressed_at.lock().unwrap() = None;
-    *state.take_started_at.lock().unwrap() = None;
-    *state.paused_since.lock().unwrap() = None;
+    *state.pressed_at.lock_safe() = None;
+    *state.take_started_at.lock_safe() = None;
+    *state.paused_since.lock_safe() = None;
     sync_recording_controls(&app);
     // Capture the insertion target BEFORE anything else: the frontmost app
     // is where the user was dictating.
@@ -399,7 +399,7 @@ pub fn stop_and_process(app: AppHandle, force_review: bool) {
             }
         };
         {
-            let store = state.store.lock().unwrap();
+            let store = state.store.lock_safe();
             let _ = store.finish_recording(
                 &state.account_id,
                 &summary.recording_id,

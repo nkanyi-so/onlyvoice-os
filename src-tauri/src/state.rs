@@ -10,6 +10,8 @@ use ov_polish::OllamaClient;
 use ov_store::{KeyStore, Store};
 use tauri::{AppHandle, Emitter};
 
+use crate::sync::LockExt;
+
 /// The ASR engine's lifecycle. Transcription jobs WAIT on `Loading` (condvar)
 /// instead of failing — the loader takes seconds and recovery runs at launch,
 /// so "not loaded yet" must never turn into a permanently failed recording.
@@ -91,11 +93,11 @@ impl AppState {
             let (lock, cvar) = &*engine_pair;
             match loaded {
                 Ok(e) => {
-                    *lock.lock().unwrap() = EngineSlot::Ready(Box::new(e));
+                    *lock.lock_safe() = EngineSlot::Ready(Box::new(e));
                     let _ = app.emit("ov://engine", engine_pref.as_str());
                 }
                 Err(err) => {
-                    *lock.lock().unwrap() = EngineSlot::Failed(err.to_string());
+                    *lock.lock_safe() = EngineSlot::Failed(err.to_string());
                     let _ = app.emit("ov://notice", format!("ASR engine unavailable: {err}"));
                 }
             }
@@ -138,28 +140,26 @@ impl AppState {
     }
 
     pub fn is_recording(&self) -> bool {
-        self.recorder.lock().unwrap().is_some()
+        self.recorder.lock_safe().is_some()
     }
 
     /// Id of the recording currently being captured, if any.
     pub fn live_recording_id(&self) -> Option<String> {
         self.recorder
-            .lock()
-            .unwrap()
+            .lock_safe()
             .as_ref()
             .map(|r| r.recording_id().to_string())
     }
 
     pub fn press_elapsed_ms(&self) -> u128 {
         self.pressed_at
-            .lock()
-            .unwrap()
+            .lock_safe()
             .map(|t| t.elapsed().as_millis())
             .unwrap_or(u128::MAX)
     }
 
     pub fn hold_sleep_observer(&self, obs: ov_mac::SleepObserver) {
-        *self.sleep_observer.lock().unwrap() = Some(obs);
+        *self.sleep_observer.lock_safe() = Some(obs);
     }
 }
 

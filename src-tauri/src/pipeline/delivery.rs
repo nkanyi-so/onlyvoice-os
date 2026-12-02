@@ -10,6 +10,7 @@ use ov_store::RecordingStatus;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::state::{AppState, EngineSlot};
+use crate::sync::LockExt;
 
 /// How long a transcription job will wait for the engine loader before
 /// giving up (the row stays reconcilable — it is retried next launch).
@@ -59,7 +60,7 @@ pub fn decide_route(
 fn open_review(app: &AppHandle, recording_id: &str, target: Option<FrontmostApp>) {
     let state = app.state::<AppState>();
     let target_name = target.as_ref().map(|t| t.name.clone());
-    *state.review_target.lock().unwrap() = target;
+    *state.review_target.lock_safe() = target;
     let _ = app.emit(
         "ov://open-review",
         serde_json::json!({ "recording_id": recording_id, "target_name": target_name }),
@@ -81,7 +82,7 @@ fn with_engine<T>(
     f: impl FnOnce(&mut AsrEngine) -> T,
 ) -> std::result::Result<T, String> {
     let (lock, cvar) = &*state.engine;
-    let mut slot = lock.lock().unwrap();
+    let mut slot = lock.lock_safe();
     let deadline = Instant::now() + ENGINE_WAIT;
     loop {
         match &mut *slot {
@@ -92,8 +93,7 @@ fn with_engine<T>(
                 if now >= deadline {
                     return Err("engine load timed out".into());
                 }
-                let (s, _) = cvar.wait_timeout(slot, deadline - now).unwrap();
-                slot = s;
+                slot = crate::sync::wait_timeout_safe(cvar, slot, deadline - now);
             }
         }
     }
@@ -145,7 +145,7 @@ pub fn process_session(
 
     // Transcribe (waits for the loader if needed; audio already safe on disk).
     let dictionary = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         store.dictionary(&state.account_id).unwrap_or_default()
     };
     let mut result = match with_engine(&state, |engine| engine.transcribe(&pcm, &dictionary)) {
@@ -164,7 +164,7 @@ pub fn process_session(
     // before anything downstream sees the text (delivery, polish, storage).
     // Only auto-applicable rules fire — see ov_asr::vocab for the safety rule.
     let corrections: Vec<ov_asr::MinedRule> = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         store
             .list_corrections(&state.account_id, Some(ov_store::CorrectionStatus::Approved))
             .unwrap_or_default()
@@ -188,7 +188,7 @@ pub fn process_session(
     // stored transcript keeps reconciliation from retrying a corrupt chunk
     // forever.
     let transcript_row = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let segments = serde_json::to_string(
             &result
                 .segments
@@ -406,7 +406,7 @@ fn store_polish(
     } else {
         Some(friendly_issues(&outcome.issues))
     };
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let _ = store.insert_polish(
         &state.account_id,
         tid,
@@ -502,7 +502,7 @@ fn run_title(app: &AppHandle, recording_id: &str, text: &str) {
     if let Ok(title) = ov_polish::run_action(&state.polish, ov_polish::Action::Title, text) {
         let clean = title.lines().next().unwrap_or_default().trim().to_string();
         if !clean.is_empty() && clean.split_whitespace().count() <= 12 {
-            let store = state.store.lock().unwrap();
+            let store = state.store.lock_safe();
             let _ = store.set_recording_title(&state.account_id, recording_id, &clean);
             drop(store);
             let _ = app.emit("ov://history-changed", ());
@@ -514,8 +514,7 @@ fn run_title(app: &AppHandle, recording_id: &str, text: &str) {
 pub(crate) fn polish_enabled(state: &AppState) -> bool {
     state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .get_setting(&state.account_id, "polish_enabled")
         .ok()
         .flatten()
@@ -526,8 +525,7 @@ pub(crate) fn polish_enabled(state: &AppState) -> bool {
 fn insert_threshold(state: &AppState) -> f64 {
     state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .get_setting(&state.account_id, "insert_threshold_secs")
         .ok()
         .flatten()
@@ -543,7 +541,7 @@ fn clipboard_only(app: &AppHandle, text: &str, notice: &str) {
 fn mark_failed(app: &AppHandle, recording_id: &str, reason: &str) {
     let state = app.state::<AppState>();
     {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let _ =
             store.set_recording_status(&state.account_id, recording_id, RecordingStatus::Failed);
     }

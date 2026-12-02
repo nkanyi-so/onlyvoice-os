@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::pipeline;
 use crate::state::AppState;
+use crate::sync::LockExt;
 
 /// The one thing the UI must never touch: the recording being captured
 /// right now (CLAUDE.md invariant #1 — deleting it would rip chunk files
@@ -91,7 +92,7 @@ pub fn ui_list_recordings(
     discarded: Option<bool>,
 ) -> Result<Vec<RecordingRow>, String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let recs = store
         .list_recordings(
             &state.account_id,
@@ -113,7 +114,7 @@ pub fn ui_list_recordings(
 #[tauri::command]
 pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail, String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let rec = store
         .get_recording(&state.account_id, &id)
         .map_err(|e| e.to_string())?;
@@ -157,7 +158,7 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
         return Err("Ollama isn't running — start it to polish".into());
     }
     let (transcript_id, raw, dictionary) = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let ts = store
             .transcripts_for(&state.account_id, &id)
             .map_err(|e| e.to_string())?;
@@ -182,7 +183,7 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 pub fn ui_save_polish_edit(app: AppHandle, polish_id: String, text: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let previous = store
         .polish_texts(&state.account_id, &polish_id)
         .map(|(orig, edited)| edited.unwrap_or(orig))
@@ -211,7 +212,7 @@ pub struct CorrectionRow {
 #[tauri::command]
 pub fn ui_corrections(app: AppHandle) -> Result<Vec<CorrectionRow>, String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     Ok(store
         .list_corrections(&state.account_id, None)
         .map_err(|e| e.to_string())?
@@ -232,7 +233,7 @@ pub fn ui_corrections(app: AppHandle) -> Result<Vec<CorrectionRow>, String> {
 pub fn ui_set_correction(app: AppHandle, id: String, status: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     let parsed = ov_store::CorrectionStatus::parse(&status).map_err(|e| e.to_string())?;
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     // Approving a rule also makes its canonical form a dictionary hint.
     if parsed == ov_store::CorrectionStatus::Approved {
         if let Ok(list) = store.list_corrections(&state.account_id, None) {
@@ -252,7 +253,7 @@ pub fn ui_set_correction(app: AppHandle, id: String, status: String) -> Result<(
 #[tauri::command]
 pub fn ui_learn_from_history(app: AppHandle) -> Result<(usize, usize), String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let pairs = store
         .all_edit_pairs(&state.account_id)
         .map_err(|e| e.to_string())?;
@@ -282,7 +283,7 @@ pub fn ui_run_action(app: AppHandle, id: String, action: String) -> Result<Strin
     let state = app.state::<AppState>();
     let act = ov_polish::Action::parse(&action).ok_or_else(|| format!("unknown action {action}"))?;
     let (transcript_id, text) = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let ts = store
             .transcripts_for(&state.account_id, &id)
             .map_err(|e| e.to_string())?;
@@ -304,7 +305,7 @@ pub fn ui_run_action(app: AppHandle, id: String, action: String) -> Result<Strin
     let out = ov_polish::run_action_with_deadline(&state.polish, act, &text, Some(90))
         .map_err(|e| e.to_string())?;
     {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let _ = store.insert_action_output(
             &state.account_id,
             &transcript_id,
@@ -325,7 +326,7 @@ pub fn ui_save_transcript_edit(
     text: String,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let previous = store
         .transcript_texts(&state.account_id, &transcript_id)
         .map(|(orig, edited)| edited.unwrap_or(orig))
@@ -364,7 +365,7 @@ pub fn ui_delete_recording(app: AppHandle, id: String) -> Result<(), String> {
     }
     let session_dir = state.recordings_dir.join(&id);
     {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         store
             .delete_recording(&state.account_id, &id)
             .map_err(|e| e.to_string())?;
@@ -396,7 +397,7 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
     let state = app.state::<AppState>();
     guard_not_live(&state, &id)?;
     let rec = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let rec = store
             .get_recording(&state.account_id, &id)
             .map_err(|e| e.to_string())?;
@@ -441,7 +442,7 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
     // Probe before taking the store lock: a network wait must never be held
     // against the lock the recording path needs.
     let ollama_available = state.polish.available();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let get = |k: &str| store.get_setting(&state.account_id, k).ok().flatten();
     Ok(serde_json::json!({
         "insert_threshold_secs": get("insert_threshold_secs").unwrap_or_else(|| "45".into()),
@@ -576,7 +577,7 @@ pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), 
     }
     let value = validate_setting(&key, &value)?;
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     store
         .set_setting(&state.account_id, &key, &value)
         .map_err(|e| e.to_string())?;
@@ -589,14 +590,14 @@ pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), 
 #[tauri::command]
 pub fn ui_dictionary(app: AppHandle) -> Result<Vec<String>, String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     store.dictionary(&state.account_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn ui_dictionary_add(app: AppHandle, phrase: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     store
         .add_dictionary_entry(&state.account_id, &phrase)
         .map_err(|e| e.to_string())
@@ -605,7 +606,7 @@ pub fn ui_dictionary_add(app: AppHandle, phrase: String) -> Result<(), String> {
 #[tauri::command]
 pub fn ui_dictionary_remove(app: AppHandle, phrase: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     store
         .remove_dictionary_entry(&state.account_id, &phrase)
         .map_err(|e| e.to_string())
@@ -621,7 +622,7 @@ pub fn ui_copy(text: String) {
 #[tauri::command]
 pub fn ui_review_insert(app: AppHandle, text: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let target = state.review_target.lock().unwrap().clone();
+    let target = state.review_target.lock_safe().clone();
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
