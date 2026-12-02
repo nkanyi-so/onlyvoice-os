@@ -1,7 +1,8 @@
 //! macOS integration for OnlyVoice: putting text where the cursor is, knowing
 //! which app is focused, respecting secure input, and noticing sleep.
 //!
-//! Insertion follows DECISIONS #12: clipboard-paste-with-restore primary,
+//! Insertion follows DECISIONS #12: clipboard paste with a full restore
+//! (every item and type, and the dictation marked transient) primary,
 //! CGEvent unicode typing as fallback (layout-independent — it posts the
 //! text itself, not keycodes). Secure-input contexts (password fields) are
 //! detected and refused before anything is attempted; the caller falls back
@@ -14,7 +15,10 @@ pub mod permissions;
 pub mod sleep;
 
 pub use frontmost::{activate_app, frontmost_app, FrontmostApp};
-pub use insert::{insert_text, set_clipboard, InsertMethod, InsertOutcome};
+pub use insert::{
+    insert_text, paste_then_restore, set_clipboard, typing_chunks, Clipboard, ClipboardAfter,
+    ClipboardItem, InsertMethod, InsertOutcome,
+};
 pub use permissions::{accessibility_trusted, prompt_accessibility, secure_input_active};
 pub use sleep::SleepObserver;
 

@@ -12,6 +12,7 @@
 mod discard;
 mod pipeline;
 mod state;
+mod sync;
 mod ui;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
