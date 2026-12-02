@@ -18,12 +18,12 @@ use tauri::{AppHandle, Manager};
 
 use crate::state::{AppState, EngineSlot};
 
-pub(crate) use delivery::polish_enabled;
+pub(crate) use delivery::{polish_enabled, rewrite_and_store};
 pub use delivery::{process_session, store_polish_public};
 pub use housekeeping::{purge_expired_discards, recover_on_launch};
 pub use lifecycle::{
     discard_recording, recover_discarded, start_recording, stop_and_process, stop_for_quit,
-    toggle_pause,
+    toggle_pause, Stop,
 };
 
 // ── HUD ────────────────────────────────────────────────────────────────────
@@ -80,7 +80,7 @@ pub fn cmd_start(app: AppHandle) {
 
 #[tauri::command]
 pub fn cmd_stop(app: AppHandle) {
-    stop_and_process(app, false);
+    stop_and_process(app, Stop::Normal);
 }
 
 #[tauri::command]

@@ -69,10 +69,6 @@ fn transcript_and_polish_ownership_is_enforced() {
         store.insert_polish(&b, &t.id, "v3", "qwen3-4b", "polished", None, None),
         Err(StoreError::AccessDenied(_))
     ));
-    assert!(matches!(
-        store.insert_action_output(&b, &t.id, "summary", "qwen3-4b", false, "s"),
-        Err(StoreError::AccessDenied(_))
-    ));
     // A can.
     let p = store
         .insert_polish(&a, &t.id, "v3", "qwen3-4b", "polished", None, Some(750))
@@ -113,13 +109,10 @@ fn deleting_a_recording_cascades_to_derived_rows() {
     store
         .insert_polish(&a, &t.id, "v3", "qwen3-4b", "p", None, None)
         .unwrap();
-    store
-        .insert_action_output(&a, &t.id, "title", "qwen3-4b", false, "A Title")
-        .unwrap();
     store.delete_recording(&a, "rec-a1").unwrap();
     // Derived rows are gone (cascade) — airtight row counts, not inference.
     assert!(store.transcripts_for(&a, "rec-a1").is_err()); // recording gone
-    for table in ["transcripts", "polishes", "action_outputs"] {
+    for table in ["transcripts", "polishes"] {
         let n = store.count_rows_for_test(table).unwrap();
         assert_eq!(n, 0, "{table} should be empty after cascade");
     }

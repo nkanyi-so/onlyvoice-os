@@ -7,7 +7,7 @@
 //! are processed as content (never executed), and a normal standup polish
 //! passes the deterministic gate.
 
-use ov_polish::{polish, run_action, Action, OllamaClient};
+use ov_polish::{polish, title, OllamaClient};
 
 const MODEL: &str = "qwen3:4b-instruct";
 
@@ -306,7 +306,7 @@ fn title_action_is_short_and_plain() {
                sixty seconds but during load-shedding the box goes down mid-batch and we lose \
                the window, so we should read the Eskom schedule and flush five minutes before \
                each slot.";
-    let title = run_action(&c, Action::Title, raw).expect("title");
+    let title = title(&c, raw).expect("title");
     println!("title: {title}");
     let words = title.split_whitespace().count();
     assert!(words <= 12, "title too long ({words} words): {title}");

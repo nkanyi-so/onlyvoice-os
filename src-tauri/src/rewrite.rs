@@ -1,0 +1,455 @@
+//! The Rewrite level in the app: when it runs, where its key comes from,
+//! and what happens to the result.
+//!
+//! Rewrite is the only thing in the app that sends anything off this Mac:
+//! the transcript text of one take, to api.anthropic.com, and only when the
+//! owner asks for it (⇧ with the hotkey, or the Rewrite level in the
+//! window). The request itself is built and tested in `ov_polish::rewrite`.
+//!
+//! A rewrite is stored next to the local polish in the `polishes` table,
+//! told apart by its prompt version (`rewrite-…`), so no schema change is
+//! needed. One the checker rejects is stored too, with the reason, so the
+//! owner can look at it; the take's text stays at Clean.
+
+use std::sync::Mutex;
+
+use ov_mac::SecretStore;
+use ov_polish::rewrite::{is_valid_model_id, AnthropicClient, DEFAULT_REWRITE_MODEL};
+use ov_store::{Polish, Store};
+
+use crate::sync::LockExt;
+
+/// How much the app changes the speaker's words for one take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// The local polish. Nothing leaves this Mac.
+    Clean,
+    /// Clean, plus a rewrite by the hosted model.
+    Rewrite,
+}
+
+/// Polish rows whose prompt version starts with this are rewrites.
+const REWRITE_VERSION_PREFIX: &str = "rewrite-";
+
+pub fn is_rewrite(polish: &Polish) -> bool {
+    polish.prompt_version.starts_with(REWRITE_VERSION_PREFIX)
+}
+
+/// The newest local polish and the newest rewrite among a transcript's
+/// polish rows (oldest first, as the store returns them).
+pub fn split_levels(polishes: Vec<Polish>) -> (Option<Polish>, Option<Polish>) {
+    let (mut clean, mut rewrite) = (None, None);
+    for p in polishes {
+        if is_rewrite(&p) {
+            rewrite = Some(p);
+        } else {
+            clean = Some(p);
+        }
+    }
+    (clean, rewrite)
+}
+
+/// The key, read from the Keychain the first time it is needed and
+/// remembered for the life of the process.
+pub struct RewriteKey {
+    secrets: Box<dyn SecretStore>,
+    /// A key file from before the key lived in the Keychain. Read once,
+    /// moved into the Keychain, then deleted.
+    legacy_file: Option<std::path::PathBuf>,
+    /// `None` = not looked up yet. `Some(None)` = looked up, no key.
+    cached: Mutex<Option<Option<String>>>,
+}
+
+impl RewriteKey {
+    pub fn new(secrets: Box<dyn SecretStore>) -> Self {
+        Self {
+            secrets,
+            legacy_file: None,
+            cached: Mutex::new(None),
+        }
+    }
+
+    /// Also look for the key in `path` (the file the December 2026 polish
+    /// comparison used) when the Keychain has none.
+    pub fn with_legacy_file(mut self, path: std::path::PathBuf) -> Self {
+        self.legacy_file = Some(path);
+        self
+    }
+
+    /// Move a key left in the legacy file into the Keychain. The file is
+    /// deleted only after the Keychain has handed the same key back.
+    fn import_legacy_file(&self) -> Option<String> {
+        let path = self.legacy_file.as_ref()?;
+        let key = std::fs::read_to_string(path).ok()?.trim().to_string();
+        if !looks_like_a_key(&key) {
+            return None;
+        }
+        self.secrets.set(&key).ok()?;
+        if self.secrets.get().ok().flatten().as_deref() != Some(key.as_str()) {
+            return None;
+        }
+        let _ = std::fs::remove_file(path);
+        Some(key)
+    }
+
+    /// The key, if there is one. A Keychain error counts as "no key":
+    /// Rewrite is then unavailable and Clean is used. It never panics and
+    /// never blocks anything but the Rewrite that asked.
+    pub fn get(&self) -> Option<String> {
+        if let Some(known) = self.cached.lock_safe().clone() {
+            return known;
+        }
+        // The Keychain may show a prompt; no lock is held while it does.
+        let found = match self.secrets.get() {
+            Ok(Some(key)) => Some(key),
+            Ok(None) => self.import_legacy_file(),
+            // A Keychain that cannot be read is not a reason to touch the file.
+            Err(_) => None,
+        };
+        *self.cached.lock_safe() = Some(found.clone());
+        found
+    }
+
+    pub fn is_present(&self) -> bool {
+        self.get().is_some()
+    }
+
+    pub fn set(&self, key: &str) -> Result<(), String> {
+        let key = key.trim();
+        if !looks_like_a_key(key) {
+            return Err("that doesn't look like an Anthropic API key".into());
+        }
+        self.secrets
+            .set(key)
+            .map_err(|e| format!("couldn't save the key: {e}"))?;
+        *self.cached.lock_safe() = Some(Some(key.to_string()));
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<(), String> {
+        self.secrets
+            .delete()
+            .map_err(|e| format!("couldn't remove the key: {e}"))?;
+        *self.cached.lock_safe() = Some(None);
+        Ok(())
+    }
+}
+
+/// Shape only: printable, no spaces, a plausible length. The API decides
+/// whether it is valid.
+fn looks_like_a_key(key: &str) -> bool {
+    (20..=300).contains(&key.len()) && key.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// The model to rewrite with: the stored setting when it is well formed,
+/// else the default.
+pub fn model_setting(store: &Store, account_id: &str) -> String {
+    store
+        .get_setting(account_id, "rewrite_model")
+        .ok()
+        .flatten()
+        .filter(|m| is_valid_model_id(m))
+        .unwrap_or_else(|| DEFAULT_REWRITE_MODEL.to_string())
+}
+
+/// How a rewrite attempt ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attempt {
+    /// The rewrite passed the checker; this is its text.
+    Used(String),
+    /// The checker rejected it. It is stored for viewing; the reason is the
+    /// human-readable issue list. Clean is the take's text.
+    SetAside(String),
+    /// Nothing was sent or nothing came back (no key, offline, refused).
+    Unavailable(String),
+}
+
+impl Attempt {
+    pub fn status(&self) -> &'static str {
+        match self {
+            Attempt::Used(_) => "used",
+            Attempt::SetAside(_) => "set_aside",
+            Attempt::Unavailable(_) => "unavailable",
+        }
+    }
+}
+
+/// Send `text` for a rewrite and store what comes back against
+/// `transcript_id`. `client` is `None` when there is no key.
+///
+/// `store_row` receives (prompt version, model, text, issues, latency) and
+/// is how the result reaches the database; passing it in keeps this
+/// function free of locks while the network call runs.
+pub fn attempt(
+    client: Option<&AnthropicClient>,
+    text: &str,
+    describe_issues: impl Fn(&[ov_polish::PolishIssue]) -> String,
+    store_row: impl FnOnce(&ov_polish::RewriteOutcome, Option<&str>),
+) -> Attempt {
+    let Some(client) = client else {
+        return Attempt::Unavailable("Rewrite needs an API key (Settings)".into());
+    };
+    if text.trim().is_empty() {
+        return Attempt::Unavailable("nothing to rewrite".into());
+    }
+    match ov_polish::rewrite(client, text) {
+        Ok(outcome) if outcome.issues.is_empty() => {
+            store_row(&outcome, None);
+            Attempt::Used(outcome.text)
+        }
+        Ok(outcome) => {
+            let reason = describe_issues(&outcome.issues);
+            store_row(&outcome, Some(&reason));
+            Attempt::SetAside(reason)
+        }
+        // The error type is shared with the local polish, whose wording
+        // names Ollama; say what happened to the rewrite instead.
+        Err(e) => Attempt::Unavailable(match e {
+            ov_polish::PolishError::Unavailable(_) => {
+                "Rewrite unavailable (couldn't reach the rewrite service)".to_string()
+            }
+            ov_polish::PolishError::Model(why) => format!("Rewrite unavailable ({why})"),
+            ov_polish::PolishError::Empty => "Rewrite unavailable (empty reply)".to_string(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ov_mac::MemorySecrets;
+    use std::cell::RefCell;
+    use std::io::{Read, Write};
+
+    fn polish_row(version: &str, text: &str) -> Polish {
+        Polish {
+            id: format!("id-{text}"),
+            transcript_id: "t".into(),
+            prompt_version: version.into(),
+            model: "m".into(),
+            text: text.into(),
+            edited_text: None,
+            gate_issues: None,
+            latency_ms: None,
+            created_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn clean_and_rewrite_rows_are_told_apart_by_prompt_version() {
+        let rows = vec![
+            polish_row("v5-lists-fillers-2026-11", "clean one"),
+            polish_row("rewrite-v1-2026-12", "rewrite one"),
+            polish_row("v5-lists-fillers-2026-11", "clean two"),
+        ];
+        let (clean, rewrite) = split_levels(rows);
+        assert_eq!(clean.unwrap().text, "clean two", "the newest local polish");
+        assert_eq!(rewrite.unwrap().text, "rewrite one");
+        let (clean, rewrite) = split_levels(vec![polish_row("v3", "only clean")]);
+        assert!(clean.is_some() && rewrite.is_none());
+        assert!(ov_polish::REWRITE_PROMPT_VERSION.starts_with(REWRITE_VERSION_PREFIX));
+        assert!(!ov_polish::POLISH_PROMPT_VERSION.starts_with(REWRITE_VERSION_PREFIX));
+    }
+
+    #[test]
+    fn with_no_key_nothing_is_sent_and_clean_is_used() {
+        let stored = RefCell::new(false);
+        let result = attempt(
+            None,
+            "some dictated text",
+            |_| String::new(),
+            |_, _| {
+                *stored.borrow_mut() = true;
+            },
+        );
+        assert!(matches!(result, Attempt::Unavailable(_)));
+        assert!(!*stored.borrow());
+    }
+
+    #[test]
+    fn the_key_is_read_once_and_follows_set_and_clear() {
+        let key = RewriteKey::new(Box::new(MemorySecrets::default()));
+        assert!(!key.is_present());
+        assert!(key.set("short").is_err());
+        assert!(key.set("has a space in it, which no key has").is_err());
+        key.set("  sk-ant-api03-abcdefghijklmnop  ").unwrap();
+        assert_eq!(key.get().as_deref(), Some("sk-ant-api03-abcdefghijklmnop"));
+        key.clear().unwrap();
+        assert!(!key.is_present());
+    }
+
+    #[test]
+    fn a_key_file_is_moved_into_the_keychain_and_then_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("anthropic_key");
+        std::fs::write(&file, "sk-ant-api03-abcdefghijklmnop\n").unwrap();
+        let key =
+            RewriteKey::new(Box::new(MemorySecrets::default())).with_legacy_file(file.clone());
+        assert_eq!(key.get().as_deref(), Some("sk-ant-api03-abcdefghijklmnop"));
+        assert!(
+            !file.exists(),
+            "the file is deleted once the Keychain holds the key"
+        );
+        assert_eq!(
+            key.secrets.get().unwrap().as_deref(),
+            Some("sk-ant-api03-abcdefghijklmnop")
+        );
+    }
+
+    #[test]
+    fn a_key_file_is_kept_when_the_keychain_cannot_take_it() {
+        struct ReadOnly;
+        impl SecretStore for ReadOnly {
+            fn get(&self) -> ov_mac::Result<Option<String>> {
+                Ok(None)
+            }
+            fn set(&self, _: &str) -> ov_mac::Result<()> {
+                Err(ov_mac::MacError::Keychain(-61))
+            }
+            fn delete(&self) -> ov_mac::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("anthropic_key");
+        std::fs::write(&file, "sk-ant-api03-abcdefghijklmnop").unwrap();
+        let key = RewriteKey::new(Box::new(ReadOnly)).with_legacy_file(file.clone());
+        assert!(!key.is_present());
+        assert!(file.exists(), "never delete the only copy");
+    }
+
+    /// A Keychain that fails must make Rewrite unavailable, never panic.
+    #[test]
+    fn a_failing_keychain_reads_as_no_key() {
+        struct Broken;
+        impl SecretStore for Broken {
+            fn get(&self) -> ov_mac::Result<Option<String>> {
+                Err(ov_mac::MacError::Keychain(-25308))
+            }
+            fn set(&self, _: &str) -> ov_mac::Result<()> {
+                Err(ov_mac::MacError::Keychain(-25308))
+            }
+            fn delete(&self) -> ov_mac::Result<()> {
+                Err(ov_mac::MacError::Keychain(-25308))
+            }
+        }
+        let key = RewriteKey::new(Box::new(Broken));
+        assert!(!key.is_present());
+        assert!(key.set("sk-ant-api03-abcdefghijklmnop").is_err());
+        assert!(!key.is_present());
+    }
+
+    /// A one-shot stand-in for the API on loopback.
+    fn fake_api(reply_text: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            // Read the whole request before answering: closing a socket
+            // with unread data resets the connection under the client.
+            let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut request = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&request[..head_end]).to_lowercase();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                if request.len() >= head_end + 4 + len {
+                    break;
+                }
+            }
+            let body = serde_json::json!({
+                "content": [{ "type": "text", "text": reply_text }],
+                "stop_reason": "end_turn",
+            })
+            .to_string();
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        (base, server)
+    }
+
+    const SAID: &str = "okay so um i need you to write three messages for me, one to thandi \
+                        about the auth pr saying i'll review it tonight, one to the team channel \
+                        saying the deploy is done, and maybe a third to mike asking about friday";
+
+    #[test]
+    fn a_rewrite_that_passes_is_used_and_stored_without_issues() {
+        let (base, server) = fake_api(
+            "I need you to write three messages for me:\n- One to Thandi about the auth PR, \
+             saying I'll review it tonight\n- One to the team channel saying the deploy is done\n\
+             - Maybe a third to Mike asking about Friday",
+        );
+        let client = AnthropicClient::with_base(&base, "k", DEFAULT_REWRITE_MODEL);
+        let stored = RefCell::new(None);
+        let result = attempt(
+            Some(&client),
+            SAID,
+            |_| "issues".into(),
+            |o, issues| {
+                *stored.borrow_mut() = Some((o.prompt_version, issues.map(str::to_string)));
+            },
+        );
+        server.join().unwrap();
+        assert!(matches!(result, Attempt::Used(ref t) if t.starts_with("I need you to write")));
+        assert_eq!(
+            stored.into_inner(),
+            Some((ov_polish::REWRITE_PROMPT_VERSION, None))
+        );
+    }
+
+    /// The mockup's case: the model wrote the messages instead of tidying
+    /// the request. It is set aside, kept for viewing, and Clean stays.
+    #[test]
+    fn a_rewrite_that_carries_out_the_request_is_set_aside_and_kept() {
+        let (base, server) = fake_api(
+            "Hi Thandi, quick heads-up that the review lands this evening.\n\nTeam: everything \
+             shipped successfully.\n\nHi Mike, are we still on?",
+        );
+        let client = AnthropicClient::with_base(&base, "k", DEFAULT_REWRITE_MODEL);
+        let stored = RefCell::new(None);
+        let result = attempt(
+            Some(&client),
+            SAID,
+            |issues| format!("{} issue(s)", issues.len()),
+            |o, issues| *stored.borrow_mut() = Some((o.text.clone(), issues.map(str::to_string))),
+        );
+        server.join().unwrap();
+        assert!(matches!(result, Attempt::SetAside(_)), "{result:?}");
+        let (text, issues) = stored
+            .into_inner()
+            .expect("a rejected rewrite is still stored");
+        assert!(text.starts_with("Hi Thandi"));
+        assert!(issues.is_some());
+    }
+
+    #[test]
+    fn the_model_setting_falls_back_when_missing_or_malformed() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_default_account().unwrap().id;
+        assert_eq!(model_setting(&store, &account), DEFAULT_REWRITE_MODEL);
+        store
+            .set_setting(&account, "rewrite_model", "claude-sonnet-5-5")
+            .unwrap();
+        assert_eq!(model_setting(&store, &account), "claude-sonnet-5-5");
+        store
+            .set_setting(&account, "rewrite_model", "not a model/../x")
+            .unwrap();
+        assert_eq!(model_setting(&store, &account), DEFAULT_REWRITE_MODEL);
+    }
+}

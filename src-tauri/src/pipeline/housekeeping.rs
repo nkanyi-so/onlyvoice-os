@@ -300,6 +300,7 @@ pub fn recover_on_launch(app: AppHandle) {
                 None,
                 rec.faulted,
                 false,
+                crate::rewrite::Level::Clean,
                 false,
             );
         }

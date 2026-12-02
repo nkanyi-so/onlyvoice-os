@@ -14,6 +14,7 @@ type Phase =
   | "recording"
   | "transcribing"
   | "polishing"
+  | "rewriting"
   | "inserted"
   | "done"
   | "error"
@@ -56,6 +57,8 @@ export default function Hud() {
             setPhase("transcribing");
           } else if (e.payload === "polishing") {
             setPhase("polishing");
+          } else if (e.payload === "rewriting") {
+            setPhase("rewriting");
           } else if (e.payload === "idle") {
             // "inserted" only if an actual insert happened; otherwise the
             // text went to review/clipboard — say "Saved", never lie.
@@ -192,6 +195,7 @@ export default function Hud() {
               )}
               {phase === "transcribing" && "Transcribing"}
               {phase === "polishing" && "Polishing"}
+              {phase === "rewriting" && "Rewriting"}
               {phase === "inserted" &&
                 (insertedInto ? `Inserted into ${insertedInto}` : "Inserted")}
               {phase === "done" && "Saved"}

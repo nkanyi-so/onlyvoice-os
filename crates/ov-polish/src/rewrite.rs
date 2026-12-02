@@ -134,6 +134,17 @@ impl AnthropicClient {
         &self.model
     }
 
+    /// The same client with a different overall time limit. The insert path
+    /// uses a short one: a slow rewrite must not hold up the text.
+    pub fn with_timeout(mut self, secs: u64) -> Self {
+        self.agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(secs)))
+            .max_redirects(0)
+            .build()
+            .into();
+        self
+    }
+
     fn send(&self, transcript: &str) -> Result<MessagesResponse> {
         let mut resp = self
             .agent

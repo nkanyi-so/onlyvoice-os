@@ -13,6 +13,7 @@ use super::delivery::process_session;
 use super::housekeeping::{finish_or_register, purge_expired_discards};
 use super::{hud_hide, hud_show};
 use crate::discard;
+use crate::rewrite::Level;
 use crate::state::AppState;
 use crate::sync::LockExt;
 
@@ -104,7 +105,7 @@ pub fn start_recording(app: AppHandle) {
                 };
                 if finished {
                     if state.is_recording() {
-                        stop_and_process(watch.clone(), false);
+                        stop_and_process(watch.clone(), Stop::Normal);
                     }
                     return;
                 }
@@ -118,7 +119,7 @@ pub fn start_recording(app: AppHandle) {
                     .is_some_and(|t| t.elapsed() >= MAX_PAUSE);
                 if paused_too_long {
                     let _ = watch.emit("ov://notice", "Paused for 5 minutes — recording saved");
-                    stop_and_process(watch.clone(), true);
+                    stop_and_process(watch.clone(), Stop::Fault);
                     return;
                 }
             });
@@ -304,7 +305,7 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
                 let released_meanwhile =
                     key_was_down && !state.hotkey_down.load(std::sync::atomic::Ordering::SeqCst);
                 if released_meanwhile {
-                    stop_and_process(app.clone(), false);
+                    stop_and_process(app.clone(), Stop::Normal);
                 }
             } else {
                 let _ = app.emit("ov://state", "idle");
@@ -372,6 +373,7 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
             None,
             rec.faulted,
             true,
+            Level::Clean,
             true,
         );
         if !app.state::<AppState>().is_recording() {
@@ -387,8 +389,31 @@ pub fn recover_discarded(app: AppHandle, recording_id: String) -> Result<(), Str
     Ok(())
 }
 
-pub fn stop_and_process(app: AppHandle, force_review: bool) {
+/// Why a take is being stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// The user stopped it.
+    Normal,
+    /// The user stopped it with ⇧ held: this take is a Rewrite.
+    Rewrite,
+    /// The recorder gave up (microphone gone, disk write failed). The text
+    /// goes to the window, never straight into another app.
+    Fault,
+}
+
+pub fn stop_and_process(app: AppHandle, how: Stop) {
     let state = app.state::<AppState>();
+    // ⇧ at the start or at the stop makes this one take a Rewrite. The flag
+    // is cleared here so it never carries into the next take.
+    let started_as_rewrite = state
+        .take_rewrite
+        .swap(false, std::sync::atomic::Ordering::SeqCst);
+    let level = if how == Stop::Rewrite || started_as_rewrite {
+        Level::Rewrite
+    } else {
+        Level::Clean
+    };
+    let force_review = how == Stop::Fault;
     let Some(recorder) = state.recorder.lock_safe().take() else {
         return;
     };
@@ -433,6 +458,7 @@ pub fn stop_and_process(app: AppHandle, force_review: bool) {
             target,
             summary.faulted,
             force_review,
+            level,
             true,
         );
         // Released only now: until the transcript is stored the row still

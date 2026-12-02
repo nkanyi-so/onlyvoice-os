@@ -51,6 +51,14 @@ pub struct RecordingDetail {
     /// Human-readable gate findings; Some ⇒ the polish was held back and the
     /// UI must badge it (it never replaced the raw text automatically).
     pub polish_issues: Option<String>,
+    /// The newest rewrite of this take, when one was ever made. Its
+    /// existence means the transcript text was sent to the hosted model.
+    pub rewrite_id: Option<String>,
+    pub rewrite: Option<String>,
+    pub rewrite_model: Option<String>,
+    /// Some ⇒ the checker set this rewrite aside; the take stays at Clean
+    /// and the rewrite is only shown when the owner asks to see it.
+    pub rewrite_issues: Option<String>,
 }
 
 fn row_from(
@@ -122,12 +130,12 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
         .transcripts_for(&state.account_id, &id)
         .map_err(|e| e.to_string())?;
     let latest = transcripts.last();
-    let polish = latest.and_then(|t| {
-        store
-            .polishes_for(&state.account_id, &t.id)
-            .ok()
-            .and_then(|ps| ps.into_iter().last())
-    });
+    // Clean and Rewrite share the polishes table; a rewrite must never be
+    // shown as the local polish.
+    let (polish, rewrite) = latest
+        .and_then(|t| store.polishes_for(&state.account_id, &t.id).ok())
+        .map(crate::rewrite::split_levels)
+        .unwrap_or((None, None));
     Ok(RecordingDetail {
         row: row_from(
             &store,
@@ -146,6 +154,15 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
         polish_model: polish.as_ref().map(|p| p.model.clone()),
         polish_latency_ms: polish.as_ref().and_then(|p| p.latency_ms),
         polish_issues: polish
+            .as_ref()
+            .and_then(|p| p.gate_issues.clone())
+            .filter(|s| !s.is_empty()),
+        rewrite_id: rewrite.as_ref().map(|p| p.id.clone()),
+        rewrite: rewrite
+            .as_ref()
+            .map(|p| p.edited_text.clone().unwrap_or_else(|| p.text.clone())),
+        rewrite_model: rewrite.as_ref().map(|p| p.model.clone()),
+        rewrite_issues: rewrite
             .as_ref()
             .and_then(|p| p.gate_issues.clone())
             .filter(|s| !s.is_empty()),
@@ -184,6 +201,58 @@ pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+/// Rewrite one take with the hosted model. This is the only command that
+/// sends anything off this Mac: the transcript text of this take, nothing
+/// else. Background; the window refreshes via history-changed.
+#[tauri::command(async)]
+pub fn ui_rewrite(app: AppHandle, id: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !state.rewrite_key.is_present() {
+        return Err("Rewrite needs an API key — add one in Settings".into());
+    }
+    let (transcript_id, raw) = {
+        let store = state.store.lock_safe();
+        let ts = store
+            .transcripts_for(&state.account_id, &id)
+            .map_err(|e| e.to_string())?;
+        let t = ts.last().ok_or("no transcript yet")?;
+        (
+            t.id.clone(),
+            t.edited_text.clone().unwrap_or_else(|| t.text.clone()),
+        )
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        let _ = handle.emit(
+            "ov://rewrite",
+            serde_json::json!({ "recording_id": id, "state": "start" }),
+        );
+        let result = crate::pipeline::rewrite_and_store(&state, &Some(transcript_id), &raw, None);
+        if let crate::rewrite::Attempt::Unavailable(why) = &result {
+            let _ = handle.emit("ov://notice", format!("{why} — Clean used"));
+        }
+        let _ = handle.emit(
+            "ov://rewrite",
+            serde_json::json!({ "recording_id": id, "state": result.status() }),
+        );
+        let _ = handle.emit("ov://history-changed", ());
+    });
+    Ok(())
+}
+
+/// Store the Rewrite API key in the Keychain. The key is never echoed back,
+/// stored in the database or written to a log.
+#[tauri::command(async)]
+pub fn ui_rewrite_key_set(app: AppHandle, key: String) -> Result<(), String> {
+    app.state::<AppState>().rewrite_key.set(&key)
+}
+
+#[tauri::command(async)]
+pub fn ui_rewrite_key_clear(app: AppHandle) -> Result<(), String> {
+    app.state::<AppState>().rewrite_key.clear()
 }
 
 /// Persist a review-window edit of the POLISHED text.
@@ -279,51 +348,6 @@ pub fn ui_learn_from_history(app: AppHandle) -> Result<(usize, usize), String> {
         }
     }
     Ok((rules, terms))
-}
-
-/// Run a one-shot action (summary, key points, …) over a recording's best
-/// available text. Local model only; the output is stored and returned.
-// async: this waits on the model for up to 90s and must not hold the main
-// thread (which also serves the recording hotkey).
-#[tauri::command(async)]
-pub fn ui_run_action(app: AppHandle, id: String, action: String) -> Result<String, String> {
-    let state = app.state::<AppState>();
-    let act =
-        ov_polish::Action::parse(&action).ok_or_else(|| format!("unknown action {action}"))?;
-    let (transcript_id, text) = {
-        let store = state.store.lock_safe();
-        let ts = store
-            .transcripts_for(&state.account_id, &id)
-            .map_err(|e| e.to_string())?;
-        let t = ts.last().ok_or("no transcript yet")?;
-        let polish = store
-            .polishes_for(&state.account_id, &t.id)
-            .ok()
-            .and_then(|ps| ps.into_iter().last());
-        let best = polish
-            .map(|p| p.edited_text.unwrap_or(p.text))
-            .unwrap_or_else(|| t.edited_text.clone().unwrap_or_else(|| t.text.clone()));
-        (t.id.clone(), best)
-    };
-    if !state.polish.available() {
-        return Err("Ollama isn't running — start it to use actions".into());
-    }
-    // Interactive path: 90s deadline so a wedged backend can't pin the
-    // button spinner for the full background ceiling.
-    let out = ov_polish::run_action_with_deadline(&state.polish, act, &text, Some(90))
-        .map_err(|e| e.to_string())?;
-    {
-        let store = state.store.lock_safe();
-        let _ = store.insert_action_output(
-            &state.account_id,
-            &transcript_id,
-            act.as_str(),
-            state.polish.model(),
-            false,
-            &out,
-        );
-    }
-    Ok(out)
 }
 
 /// Persist a review-window edit (VERIFY §4: edits survive relaunch).
@@ -441,6 +465,7 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
             None,
             rec.faulted,
             false,
+            crate::rewrite::Level::Clean,
             false,
         );
         let _ = handle.emit("ov://history-changed", ());
@@ -463,6 +488,8 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
     // Probe before taking the store lock: a network wait must never be held
     // against the lock the recording path needs.
     let ollama_available = state.polish.available();
+    // Same for the Keychain, which may show a prompt.
+    let rewrite_key_present = state.rewrite_key.is_present();
     let store = state.store.lock_safe();
     let get = |k: &str| store.get_setting(&state.account_id, k).ok().flatten();
     Ok(serde_json::json!({
@@ -475,6 +502,13 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
         "polish_model": get("polish_model").unwrap_or_else(|| state.polish.model().to_string()),
         "polish_model_running": state.polish.model().to_string(),
         "ollama_available": ollama_available,
+        "rewrite_model": crate::rewrite::model_setting(&store, &state.account_id),
+        "rewrite_available": rewrite_key_present,
+        // Every host this app may talk to, and what goes there.
+        "network": [
+            { "host": "127.0.0.1:11434", "what": "Ollama on this Mac: transcript text, for Clean" },
+            { "host": ov_polish::rewrite::ANTHROPIC_HOST, "what": "Transcript text of a take you chose to Rewrite. Never audio." },
+        ],
         "hotkey": "⌥Space",
         "account_name": store.get_account(&state.account_id).map(|a| a.display_name).unwrap_or_default(),
     }))
@@ -539,6 +573,13 @@ pub fn validate_setting(key: &str, value: &str) -> Result<String, String> {
             }
             Ok(value.to_string())
         }
+        "rewrite_model" => {
+            if value.starts_with("claude-") && ov_polish::rewrite::is_valid_model_id(value) {
+                Ok(value.to_string())
+            } else {
+                Err("that doesn't look like a Claude model id".into())
+            }
+        }
         other => Err(format!("unknown setting {other}")),
     }
 }
@@ -577,6 +618,23 @@ mod setting_tests {
     }
 
     #[test]
+    fn the_rewrite_model_must_be_a_claude_model_id() {
+        assert_eq!(
+            validate_setting("rewrite_model", " claude-opus-5-5 ").unwrap(),
+            "claude-opus-5-5"
+        );
+        for bad in [
+            "",
+            "gpt-5",
+            "claude opus",
+            "claude-opus/../x",
+            "https://example.com",
+        ] {
+            assert!(validate_setting("rewrite_model", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn values_that_would_break_routing_are_rejected() {
         for bad in ["NaN", "inf", "-1", "45.5", "", "always"] {
             assert!(
@@ -606,7 +664,8 @@ mod setting_tests {
 
 #[tauri::command]
 pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
-    const ALLOWED: [&str; 6] = [
+    const ALLOWED: [&str; 7] = [
+        "rewrite_model",
         "insert_threshold_secs",
         "audio_retention_days",
         "asr_engine",

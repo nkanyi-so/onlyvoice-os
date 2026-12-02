@@ -9,6 +9,7 @@ use ov_mac::{frontmost_app, insert_text, FrontmostApp, InsertMethod, MacError};
 use ov_store::RecordingStatus;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::rewrite::{Attempt, Level};
 use crate::state::{AppState, EngineSlot};
 use crate::sync::LockExt;
 
@@ -22,7 +23,7 @@ const ENGINE_WAIT: Duration = Duration::from_secs(180);
 pub enum Route {
     /// Paste at the cursor of the app the user dictated in.
     Insert,
-    /// Open the review window (long / suspect / forced).
+    /// Open the review window (long, suspect, or one the app must show).
     Review,
     /// Leave on the clipboard with a notice (app switched mid-transcription).
     Clipboard,
@@ -111,6 +112,7 @@ pub fn process_session(
     target: Option<FrontmostApp>,
     faulted: bool,
     force_review: bool,
+    level: Level,
     deliver: bool,
 ) {
     let state = app.state::<AppState>();
@@ -286,6 +288,7 @@ pub fn process_session(
                 transcript_id,
                 result.text.clone(),
                 dictionary,
+                level,
             );
         }
         Some((route, now_front)) => {
@@ -321,6 +324,26 @@ pub fn process_session(
                         // Cold model / hiccup: raw ships now, polish lands in
                         // history shortly.
                         retry_in_background = true;
+                    }
+                }
+            }
+            // A Rewrite take: the hosted model gets the transcript text, with
+            // a short limit so the insert is not held up. Whatever goes
+            // wrong, the Clean text above is what gets delivered.
+            if level == Level::Rewrite {
+                let _ = app.emit("ov://state", "rewriting");
+                match rewrite_and_store(
+                    &state,
+                    &transcript_id,
+                    &result.text,
+                    Some(DELIVERY_REWRITE_DEADLINE_SECS),
+                ) {
+                    Attempt::Used(text) => delivery_text = text,
+                    Attempt::SetAside(_) => {
+                        let _ = app.emit("ov://notice", "Rewrite set aside — Clean used");
+                    }
+                    Attempt::Unavailable(why) => {
+                        let _ = app.emit("ov://notice", format!("{why} — Clean used"));
                     }
                 }
             }
@@ -384,12 +407,14 @@ pub fn process_session(
                 Route::Review => unreachable!("handled above"),
             }
             if retry_in_background {
+                // The rewrite (if any) already ran above; only Clean is owed.
                 polish_in_background(
                     app,
                     recording_id,
                     transcript_id,
                     result.text.clone(),
                     dictionary,
+                    Level::Clean,
                 );
             } else {
                 title_in_background(app, recording_id, delivery_text);
@@ -419,6 +444,46 @@ pub(super) fn status_after_transcription(
 /// Delivery-path polish deadline: warm ≈1.5s fits easily; a cold model blows
 /// it and degrades to raw + background retry instead of stalling the insert.
 const DELIVERY_POLISH_DEADLINE_SECS: u64 = 10;
+
+/// Limit for a rewrite on the insert path. The comparison measured 2 to 3
+/// seconds for short takes; past this the Clean text is inserted.
+const DELIVERY_REWRITE_DEADLINE_SECS: u64 = 15;
+
+/// Ask the hosted model to rewrite `raw` and store what comes back as a
+/// polish row against the transcript: a rewrite that passed the checker
+/// with no issues, one it rejected with the reasons (kept for viewing).
+/// No lock is held while the request runs. With no key, nothing is sent.
+pub(crate) fn rewrite_and_store(
+    state: &AppState,
+    transcript_id: &Option<String>,
+    raw: &str,
+    deadline_secs: Option<u64>,
+) -> Attempt {
+    let model = {
+        let store = state.store.lock_safe();
+        crate::rewrite::model_setting(&store, &state.account_id)
+    };
+    let client = state.rewrite_key.get().map(|key| {
+        let client = ov_polish::AnthropicClient::new(&key, &model);
+        match deadline_secs {
+            Some(secs) => client.with_timeout(secs),
+            None => client,
+        }
+    });
+    crate::rewrite::attempt(client.as_ref(), raw, friendly_issues, |outcome, issues| {
+        let Some(tid) = transcript_id else { return };
+        let store = state.store.lock_safe();
+        let _ = store.insert_polish(
+            &state.account_id,
+            tid,
+            outcome.prompt_version,
+            &outcome.model,
+            &outcome.text,
+            issues,
+            Some(outcome.latency_ms),
+        );
+    })
+}
 
 /// Visible to ui.rs (ui_repolish) without widening store_polish itself.
 pub fn store_polish_public(
@@ -478,6 +543,7 @@ fn polish_in_background(
     transcript_id: Option<String>,
     raw: String,
     dictionary: Vec<String>,
+    level: Level,
 ) {
     let app = app.clone();
     let recording_id = recording_id.to_string();
@@ -517,6 +583,21 @@ fn polish_in_background(
                 serde_json::json!({ "recording_id": recording_id, "state": outcome_state }),
             );
         }
+        if level == Level::Rewrite {
+            let _ = app.emit(
+                "ov://rewrite",
+                serde_json::json!({ "recording_id": recording_id, "state": "start" }),
+            );
+            let result = rewrite_and_store(&state, &transcript_id, &raw, None);
+            if let Attempt::Unavailable(why) = &result {
+                let _ = app.emit("ov://notice", format!("{why} — Clean used"));
+            }
+            let _ = app.emit(
+                "ov://rewrite",
+                serde_json::json!({ "recording_id": recording_id, "state": result.status() }),
+            );
+            let _ = app.emit("ov://history-changed", ());
+        }
         run_title(&app, &recording_id, &best_text);
     });
 }
@@ -535,7 +616,7 @@ fn run_title(app: &AppHandle, recording_id: &str, text: &str) {
     if !polish_enabled(&state) || !state.polish.available() {
         return;
     }
-    if let Ok(title) = ov_polish::run_action(&state.polish, ov_polish::Action::Title, text) {
+    if let Ok(title) = ov_polish::title(&state.polish, text) {
         let clean = title.lines().next().unwrap_or_default().trim().to_string();
         if !clean.is_empty() && clean.split_whitespace().count() <= 12 {
             let store = state.store.lock_safe();
@@ -700,7 +781,9 @@ mod route_tests {
     }
 
     #[test]
-    fn modifier_forces_review_even_when_short_and_clean() {
+    fn a_take_the_app_must_show_goes_to_review_even_when_short_and_clean() {
+        // Set for a take the recorder gave up on and for a recovered discard.
+        // The ⇧ modifier no longer does this: it makes the take a Rewrite.
         assert_eq!(
             decide_route(0, false, false, true, 3.0, 45.0, false),
             Route::Review

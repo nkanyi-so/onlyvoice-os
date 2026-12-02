@@ -20,7 +20,7 @@ use rusqlite::Connection;
 
 pub use accounts::Account;
 pub use corrections::{Correction, CorrectionStatus};
-pub use data::{ActionOutput, Polish, Recording, RecordingStatus, Transcript};
+pub use data::{Polish, Recording, RecordingStatus, Transcript};
 
 #[derive(thiserror::Error, Debug)]
 pub enum StoreError {

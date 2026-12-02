@@ -139,19 +139,6 @@ impl OllamaClient {
         }
     }
 
-    /// Generation with a caller-chosen deadline — the DELIVERY path uses a
-    /// short one so a cold model can never stall an insert; background
-    /// polish uses the default.
-    pub fn generate_with_deadline(
-        &self,
-        system: &str,
-        user: &str,
-        timeout_secs: u64,
-    ) -> Result<String> {
-        self.generate_impl(system, &[], user, &agent_with_timeout(timeout_secs))
-            .map(|g| g.text)
-    }
-
     /// `think: false` disables Qwen3's reasoning mode (latency); a leftover
     /// <think> block is stripped defensively.
     fn generate_impl(

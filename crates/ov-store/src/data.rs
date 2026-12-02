@@ -81,17 +81,6 @@ pub struct Polish {
     pub created_at_ms: u64,
 }
 
-#[derive(Debug, Clone)]
-pub struct ActionOutput {
-    pub id: String,
-    pub transcript_id: String,
-    pub action: String,
-    pub model: String,
-    pub is_cloud: bool,
-    pub text: String,
-    pub created_at_ms: u64,
-}
-
 fn row_to_recording(r: &rusqlite::Row<'_>) -> rusqlite::Result<Recording> {
     Ok(Recording {
         id: r.get(0)?,
@@ -548,42 +537,6 @@ impl Store {
             params![account_id, polish_id, edited_text],
         )?;
         scoped_hit(n, polish_id)
-    }
-
-    pub fn insert_action_output(
-        &self,
-        account_id: &str,
-        transcript_id: &str,
-        action: &str,
-        model: &str,
-        is_cloud: bool,
-        text: &str,
-    ) -> Result<ActionOutput> {
-        self.assert_transcript_owner(account_id, transcript_id)?;
-        let a = ActionOutput {
-            id: Uuid::now_v7().to_string(),
-            transcript_id: transcript_id.to_string(),
-            action: action.to_string(),
-            model: model.to_string(),
-            is_cloud,
-            text: text.to_string(),
-            created_at_ms: Self::now_ms(),
-        };
-        self.conn().execute(
-            "INSERT INTO action_outputs
-               (id, transcript_id, action, model, is_cloud, text, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                a.id,
-                a.transcript_id,
-                a.action,
-                a.model,
-                a.is_cloud,
-                a.text,
-                a.created_at_ms as i64
-            ],
-        )?;
-        Ok(a)
     }
 
     fn assert_transcript_owner(&self, account_id: &str, transcript_id: &str) -> Result<()> {
