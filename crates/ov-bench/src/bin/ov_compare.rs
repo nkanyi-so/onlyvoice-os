@@ -15,7 +15,7 @@
 //! 3. **Speed (RTF)** — the delivery path has a latency budget.
 //!
 //! Usage:
-//!   ov_ab --db <path> --models-dir <dir> --recordings <dir>
+//!   ov_compare --db <path> --models-dir <dir> --recordings <dir>
 //!         [--max-minutes 30] [--out report.json]
 
 use std::collections::BTreeMap;

@@ -2798,8 +2798,6 @@ dependencies = [
 name = "ov-asr"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.19",
@@ -2830,6 +2828,7 @@ dependencies = [
  "ov-audio",
  "ov-store",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
