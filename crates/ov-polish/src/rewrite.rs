@@ -313,33 +313,42 @@ mod tests {
 
     /// A stand-in for the API on loopback: captures one whole HTTP request
     /// and answers with `reply_json`.
+    /// Read one whole HTTP request: the head, then as many body bytes as it
+    /// declares. Answering and closing with part of the request unread makes
+    /// the kernel reset the connection, and the client then sees a transport
+    /// error in place of the reply.
+    fn read_whole_request(conn: &mut std::net::TcpStream) -> Vec<u8> {
+        conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = conn.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+            if let Some(head_end) = find(&request, b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&request[..head_end]).to_lowercase();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .map(|v| v.trim().parse().unwrap())
+                    .unwrap_or(0);
+                if request.len() >= head_end + 4 + len {
+                    break;
+                }
+            }
+        }
+        request
+    }
+
     fn capture_one_request(reply_json: String) -> (String, std::thread::JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 8192];
-            loop {
-                let n = conn.read(&mut buf).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..n]);
-                if let Some(head_end) = find(&request, b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&request[..head_end]).to_lowercase();
-                    let len: usize = head
-                        .lines()
-                        .find_map(|l| l.strip_prefix("content-length:"))
-                        .map(|v| v.trim().parse().unwrap())
-                        .unwrap_or(0);
-                    if request.len() >= head_end + 4 + len {
-                        break;
-                    }
-                }
-            }
+            let request = read_whole_request(&mut conn);
             let _ = write!(
                 conn,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
@@ -479,9 +488,7 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", squatter.local_addr().unwrap().port());
         let server = std::thread::spawn(move || {
             let (mut conn, _) = squatter.accept().unwrap();
-            let _ = conn.set_read_timeout(Some(std::time::Duration::from_millis(300)));
-            let mut buf = [0u8; 8192];
-            let _ = conn.read(&mut buf);
+            let _ = read_whole_request(&mut conn);
             let _ = write!(
                 conn,
                 "HTTP/1.1 307 Temporary Redirect\r\nLocation: \
@@ -505,9 +512,7 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            let _ = conn.set_read_timeout(Some(std::time::Duration::from_millis(300)));
-            let mut buf = [0u8; 8192];
-            let _ = conn.read(&mut buf);
+            let _ = read_whole_request(&mut conn);
             let body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
             let _ = write!(
                 conn,
