@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "OnlyVoice — local-first voice dictation for macOS"
 authors = ["Nkanyiso Nzimande"]
 edition = "2021"
+license = "MIT"
 
 [lib]
 # The lib and the bin need different names.
