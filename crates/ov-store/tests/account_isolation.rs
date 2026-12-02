@@ -216,14 +216,31 @@ fn needing_transcription_finds_orphans_and_skips_transcribed() {
         .map(|r| r.id.clone())
         .collect();
     assert_eq!(ids, vec!["rec-stuck", "rec-failed"]);
+
+    // A row still marked `recording` is reported separately, per account.
+    store.insert_recording("rec-left", &a, "/tmp/l", 1_700, None).unwrap();
+    let left: Vec<String> = store
+        .recordings_still_marked_recording(&a)
+        .unwrap()
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(left, vec!["rec-left"]);
+    assert!(store.recordings_still_marked_recording(&b).unwrap().is_empty());
     assert!(store.recordings_needing_transcription(&b).unwrap().is_empty());
 }
 
 #[test]
 fn retention_finds_only_expired_done_recordings() {
     let (store, a, _b) = store_with_two_accounts();
-    // Old + done → expires.
+    // Old + done + transcribed → expires.
     seed_recording(&store, &a, "rec-old");
+    store
+        .insert_transcript(&a, "rec-old", "whisper", "the words are kept", None)
+        .unwrap();
+    // Old + done but no transcript stored → the audio is the only copy of
+    // what was said, so it must NOT be offered for deletion.
+    seed_recording(&store, &a, "rec-untranscribed");
     // Old but still transcribing → must NOT be offered for audio deletion.
     store
         .insert_recording("rec-busy", &a, "/tmp/rec-busy", 1_000, None)

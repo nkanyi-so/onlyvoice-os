@@ -1,8 +1,10 @@
 //! What runs at launch and in the background: crash recovery, store
 //! reconciliation, the discard purge and audio retention.
 
-use ov_audio::recover_all;
-use ov_store::RecordingStatus;
+use std::path::Path;
+
+use ov_audio::{finalized_sessions, recover_all};
+use ov_store::{RecordingStatus, Store};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::delivery::process_session;
@@ -57,9 +59,141 @@ pub fn purge_expired_discards(app: &AppHandle) {
     }
 }
 
-/// Launch-time recovery (VERIFY §1), two passes:
+/// Finish a recording's row after capture stops, creating the row first if
+/// it is missing (the insert at capture start is best-effort, and capture
+/// never waits on the database). Without a row the transcript would have
+/// nowhere to be stored.
+pub(super) fn finish_or_register(
+    store: &Store,
+    account_id: &str,
+    summary: &ov_audio::SessionSummary,
+    status: RecordingStatus,
+) {
+    let finish = |store: &Store| {
+        store.finish_recording(
+            account_id,
+            &summary.recording_id,
+            Store::now_ms(),
+            summary.duration_secs,
+            summary.faulted,
+            status,
+        )
+    };
+    if finish(store).is_err() {
+        let _ = store.insert_recording(
+            &summary.recording_id,
+            account_id,
+            &summary.session_dir.to_string_lossy(),
+            Store::now_ms(),
+            None,
+        );
+        let _ = finish(store);
+    }
+}
+
+/// Bring the database in line with the finished sessions on disk. Returns
+/// how many recordings were queued for transcription.
+///
+/// Crash recovery (`recover_all`) only looks at sessions that never
+/// finalized. Two cases fall outside it, and both would leave audio on disk
+/// that the app never transcribes or shows:
+///
+/// 1. The session finalized on disk but its row still says `recording`: the
+///    app died between the recorder finishing and the row being updated.
+/// 2. The session finalized on disk and has no row at all: the insert at
+///    capture start failed.
+///
+/// Both are moved to `recovering`, which the transcription pass picks up.
+/// `is_live` names the take being captured right now, if any; it is asked
+/// per row, after the rows are read, so a take that starts while this runs
+/// is never touched.
+pub(super) fn reconcile_finished_sessions(
+    store: &Store,
+    account_id: &str,
+    recordings_dir: &Path,
+    is_live: impl Fn(&str) -> bool,
+) -> usize {
+    let on_disk = finalized_sessions(recordings_dir);
+    let mut queued = 0;
+
+    // Case 1: rows left at `recording`.
+    for row in store
+        .recordings_still_marked_recording(account_id)
+        .unwrap_or_default()
+    {
+        if is_live(&row.id) {
+            continue;
+        }
+        let Some(session) = on_disk.iter().find(|s| s.recording_id == row.id) else {
+            // No finished session to transcribe. If the directory exists it
+            // is unfinalized and belongs to crash recovery or to a live
+            // writer; leave the row alone. If it is gone, say so in history
+            // instead of showing a recording that never ends.
+            if !recordings_dir.join(&row.id).exists() {
+                let _ = store.set_recording_status(account_id, &row.id, RecordingStatus::Failed);
+            }
+            continue;
+        };
+        let stopped = session.stopped_at_ms.unwrap_or_else(Store::now_ms);
+        if store
+            .finish_recording(
+                account_id,
+                &row.id,
+                stopped,
+                session.duration_secs,
+                row.faulted,
+                RecordingStatus::Recovering,
+            )
+            .is_ok()
+        {
+            queued += 1;
+        }
+    }
+
+    // Case 2: finished sessions with no row.
+    for session in &on_disk {
+        if session.account_id != account_id
+            || is_live(&session.recording_id)
+            || !discard::is_recording_id(&session.recording_id)
+            || store.get_recording(account_id, &session.recording_id).is_ok()
+        {
+            continue;
+        }
+        if store
+            .insert_recording(
+                &session.recording_id,
+                account_id,
+                &session.session_dir.to_string_lossy(),
+                session.started_at_ms,
+                None,
+            )
+            .is_err()
+        {
+            continue;
+        }
+        let stopped = session.stopped_at_ms.unwrap_or_else(Store::now_ms);
+        if store
+            .finish_recording(
+                account_id,
+                &session.recording_id,
+                stopped,
+                session.duration_secs,
+                false,
+                RecordingStatus::Recovering,
+            )
+            .is_ok()
+        {
+            queued += 1;
+        }
+    }
+    queued
+}
+
+/// Launch-time recovery (VERIFY §1), three passes:
 /// 1. Filesystem: finalize crashed sessions and register them in the store.
-/// 2. Store reconciliation: EVERY recording still needing a transcript —
+/// 2. Finished sessions the store does not know about, or still shows as
+///    recording, are queued (`reconcile_finished_sessions`).
+/// 3. Store reconciliation: EVERY recording still needing a transcript —
 ///    including ones a previous launch failed while the engine was loading,
 ///    or that a quit interrupted mid-transcription — gets processed. This is
 ///    what makes "audio persists until transcription succeeds" true at the
@@ -106,6 +240,18 @@ pub fn recover_on_launch(app: AppHandle) {
 
         let pending = {
             let store = state.store.lock_safe();
+            let found = reconcile_finished_sessions(
+                &store,
+                &state.account_id,
+                &state.recordings_dir,
+                |id| state.live_recording_id().as_deref() == Some(id),
+            );
+            if found > 0 {
+                let _ = app.emit(
+                    "ov://notice",
+                    format!("Found {found} finished recording(s) that were never transcribed"),
+                );
+            }
             store
                 .recordings_needing_transcription(&state.account_id)
                 .unwrap_or_default()
@@ -178,4 +324,141 @@ pub fn recover_on_launch(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use ov_audio::{AudioSource, Recorder, RecorderConfig, SessionSummary, SyntheticSource};
+
+    /// Record a short real session with the capture core and stop it
+    /// cleanly, so the directory on disk is exactly what the app produces.
+    fn finished_session(recordings_dir: &Path, account_id: &str) -> SessionSummary {
+        let config = RecorderConfig::new(recordings_dir.to_path_buf(), account_id.to_string());
+        let factory: ov_audio::recorder::SourceFactory =
+            Box::new(|| Ok(Box::new(SyntheticSource::new(true)) as Box<dyn AudioSource>));
+        let (recorder, _events) = Recorder::start(config, factory).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        let summary = recorder.stop().unwrap();
+        assert!(summary.duration_secs > 0.0);
+        summary
+    }
+
+    fn setup() -> (Store, String, tempfile::TempDir, PathBuf) {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_default_account().unwrap().id;
+        let dir = tempfile::tempdir().unwrap();
+        let recordings = dir.path().to_path_buf();
+        (store, account, dir, recordings)
+    }
+
+    fn needing(store: &Store, account: &str) -> Vec<String> {
+        store
+            .recordings_needing_transcription(account)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
+    }
+
+    /// Audit finding 3, case 1: the app died after the recorder finalized
+    /// the session and before the row was updated.
+    #[test]
+    fn a_row_left_at_recording_is_queued_for_transcription() {
+        let (store, account, _dir, recordings) = setup();
+        let s = finished_session(&recordings, &account);
+        store
+            .insert_recording(&s.recording_id, &account, "dir", 1_000, None)
+            .unwrap();
+        assert!(needing(&store, &account).is_empty(), "the hole this closes");
+
+        let queued = reconcile_finished_sessions(&store, &account, &recordings, |_| false);
+
+        assert_eq!(queued, 1);
+        assert_eq!(needing(&store, &account), vec![s.recording_id.clone()]);
+        let row = store.get_recording(&account, &s.recording_id).unwrap();
+        assert_eq!(row.status, RecordingStatus::Recovering);
+        assert!(row.duration_secs > 0.0, "duration comes from the audio on disk");
+    }
+
+    /// Audit finding 3, case 2: the insert at capture start failed, so the
+    /// finished session has no row at all.
+    #[test]
+    fn a_finished_session_with_no_row_is_registered() {
+        let (store, account, _dir, recordings) = setup();
+        let s = finished_session(&recordings, &account);
+        assert!(store.get_recording(&account, &s.recording_id).is_err());
+
+        let queued = reconcile_finished_sessions(&store, &account, &recordings, |_| false);
+
+        assert_eq!(queued, 1);
+        assert_eq!(needing(&store, &account), vec![s.recording_id.clone()]);
+        // A second launch finds nothing new.
+        assert_eq!(
+            reconcile_finished_sessions(&store, &account, &recordings, |_| false),
+            0
+        );
+    }
+
+    #[test]
+    fn the_live_take_and_settled_recordings_are_left_alone() {
+        let (store, account, _dir, recordings) = setup();
+        // The live take: a row at `recording`, named by `is_live`.
+        let live = finished_session(&recordings, &account);
+        store
+            .insert_recording(&live.recording_id, &account, "dir", 1_000, None)
+            .unwrap();
+        // A discarded take: `done` with no transcript, by design.
+        let discarded = finished_session(&recordings, &account);
+        store
+            .insert_recording(&discarded.recording_id, &account, "dir", 1_000, None)
+            .unwrap();
+        store
+            .finish_recording(&account, &discarded.recording_id, 2_000, 1.0, false, RecordingStatus::Done)
+            .unwrap();
+
+        let live_id = live.recording_id.clone();
+        let queued =
+            reconcile_finished_sessions(&store, &account, &recordings, |id| id == live_id);
+
+        assert_eq!(queued, 0);
+        assert!(needing(&store, &account).is_empty());
+        assert_eq!(
+            store.get_recording(&account, &live.recording_id).unwrap().status,
+            RecordingStatus::Recording
+        );
+        assert_eq!(
+            store.get_recording(&account, &discarded.recording_id).unwrap().status,
+            RecordingStatus::Done
+        );
+    }
+
+    #[test]
+    fn a_row_whose_audio_is_gone_is_marked_failed_not_left_recording() {
+        let (store, account, _dir, recordings) = setup();
+        store
+            .insert_recording("019a8c1e-7b3a-7c2d-9f41-0123456789ab", &account, "dir", 1_000, None)
+            .unwrap();
+        assert_eq!(
+            reconcile_finished_sessions(&store, &account, &recordings, |_| false),
+            0
+        );
+        let row = store
+            .get_recording(&account, "019a8c1e-7b3a-7c2d-9f41-0123456789ab")
+            .unwrap();
+        assert_eq!(row.status, RecordingStatus::Failed);
+    }
+
+    #[test]
+    fn finishing_a_take_creates_its_row_when_the_first_insert_was_lost() {
+        let (store, account, _dir, recordings) = setup();
+        let s = finished_session(&recordings, &account);
+        finish_or_register(&store, &account, &s, RecordingStatus::Transcribing);
+        let row = store.get_recording(&account, &s.recording_id).unwrap();
+        assert_eq!(row.status, RecordingStatus::Transcribing);
+        assert!(row.duration_secs > 0.0);
+    }
 }

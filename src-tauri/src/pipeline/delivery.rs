@@ -210,11 +210,7 @@ pub fn process_session(
         if !title.is_empty() {
             let _ = store.set_recording_title(&state.account_id, recording_id, &title);
         }
-        let status = if chunk_gaps > 0 {
-            RecordingStatus::Failed
-        } else {
-            RecordingStatus::Done
-        };
+        let status = status_after_transcription(row.is_some(), chunk_gaps);
         let _ = store.set_recording_status(&state.account_id, recording_id, status);
         row
     };
@@ -377,6 +373,21 @@ pub fn process_session(
                 title_in_background(app, recording_id, delivery_text);
             }
         }
+    }
+}
+
+/// The status a recording gets once the engine has returned text.
+///
+/// `Done` is the status that lets retention delete the audio later, so it
+/// is given only when the transcript is really in the database. If storing
+/// it failed, the recording stays `Failed` with no transcript: its audio is
+/// kept and the next launch transcribes it again. The text is still
+/// delivered now, because the speaker is waiting for it.
+pub(super) fn status_after_transcription(transcript_stored: bool, chunk_gaps: u32) -> RecordingStatus {
+    if transcript_stored && chunk_gaps == 0 {
+        RecordingStatus::Done
+    } else {
+        RecordingStatus::Failed
     }
 }
 
@@ -561,6 +572,49 @@ fn mark_failed(app: &AppHandle, recording_id: &str, reason: &str) {
     );
     if let Some(w) = app.get_webview_window("hud") {
         let _ = w.set_ignore_cursor_events(false);
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::status_after_transcription;
+    use ov_store::{RecordingStatus, Store};
+
+    #[test]
+    fn done_needs_a_stored_transcript_and_whole_audio() {
+        assert_eq!(status_after_transcription(true, 0), RecordingStatus::Done);
+        assert_eq!(status_after_transcription(false, 0), RecordingStatus::Failed);
+        assert_eq!(status_after_transcription(true, 2), RecordingStatus::Failed);
+    }
+
+    /// Audit finding 3, case 3, end to end at the store: when the transcript
+    /// could not be stored, the recording is retried at next launch and its
+    /// audio is never offered to retention.
+    #[test]
+    fn a_recording_whose_transcript_was_not_stored_keeps_its_audio_and_is_retried() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.ensure_default_account().unwrap().id;
+        store.insert_recording("rec", &account, "dir", 1_000, None).unwrap();
+        store
+            .finish_recording(&account, "rec", 2_000, 5.0, false, RecordingStatus::Transcribing)
+            .unwrap();
+        // The transcript insert failed, so no row exists.
+        store
+            .set_recording_status(&account, "rec", status_after_transcription(false, 0))
+            .unwrap();
+
+        let retried: Vec<String> = store
+            .recordings_needing_transcription(&account)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(retried, vec!["rec"]);
+        let a_year_later = 2_000 + 365 * 24 * 60 * 60 * 1000;
+        assert!(store
+            .recordings_with_expired_audio(&account, a_year_later, 90)
+            .unwrap()
+            .is_empty());
     }
 }
 

@@ -10,7 +10,7 @@ use ov_store::RecordingStatus;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::delivery::process_session;
-use super::housekeeping::purge_expired_discards;
+use super::housekeeping::{finish_or_register, purge_expired_discards};
 use super::{hud_hide, hud_show};
 use crate::discard;
 use crate::state::AppState;
@@ -138,14 +138,7 @@ pub fn stop_for_quit(app: &AppHandle) {
     };
     if let Ok(summary) = recorder.stop() {
         let store = state.store.lock_safe();
-        let _ = store.finish_recording(
-            &state.account_id,
-            &summary.recording_id,
-            ov_store::Store::now_ms(),
-            summary.duration_secs,
-            summary.faulted,
-            RecordingStatus::Transcribing,
-        );
+        finish_or_register(&store, &state.account_id, &summary, RecordingStatus::Transcribing);
     }
 }
 
@@ -261,14 +254,7 @@ pub fn discard_recording(app: AppHandle, restart: bool) {
                     // `Done` with no transcript: launch reconciliation only
                     // picks up non-terminal rows, so a discarded take is
                     // never transcribed behind the user's back.
-                    let _ = store.finish_recording(
-                        &state.account_id,
-                        &summary.recording_id,
-                        ov_store::Store::now_ms(),
-                        summary.duration_secs,
-                        summary.faulted,
-                        RecordingStatus::Done,
-                    );
+                    finish_or_register(&store, &state.account_id, &summary, RecordingStatus::Done);
                     let _ = discard::mark(
                         &store,
                         &state.account_id,
@@ -400,14 +386,7 @@ pub fn stop_and_process(app: AppHandle, force_review: bool) {
         };
         {
             let store = state.store.lock_safe();
-            let _ = store.finish_recording(
-                &state.account_id,
-                &summary.recording_id,
-                ov_store::Store::now_ms(),
-                summary.duration_secs,
-                summary.faulted,
-                RecordingStatus::Transcribing,
-            );
+            finish_or_register(&store, &state.account_id, &summary, RecordingStatus::Transcribing);
         }
         process_session(
             &app,

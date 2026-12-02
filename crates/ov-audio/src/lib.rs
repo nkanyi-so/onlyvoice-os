@@ -30,7 +30,7 @@ pub mod writer;
 pub use manifest::{ChunkMeta, Manifest, SessionStatus};
 pub use preflight::{check_free_space, DiskStatus};
 pub use recorder::{Recorder, RecorderConfig, RecorderEvent, SessionSummary};
-pub use recovery::{recover_all, RecoveredSession};
+pub use recovery::{finalized_sessions, recover_all, FinalizedSession, RecoveredSession};
 pub use source::{AudioSource, SourceBatch, SourceEvent, SyntheticSource};
 
 /// Sample rate everything downstream (ASR) consumes.

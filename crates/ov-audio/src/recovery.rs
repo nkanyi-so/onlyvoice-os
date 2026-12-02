@@ -49,6 +49,48 @@ pub fn recover_all(recordings_dir: &Path, fallback_account: &str) -> Result<Vec<
     Ok(recovered)
 }
 
+/// A session whose manifest says it finished cleanly.
+#[derive(Debug, Clone)]
+pub struct FinalizedSession {
+    pub recording_id: String,
+    pub session_dir: PathBuf,
+    pub account_id: String,
+    pub started_at_ms: u64,
+    pub stopped_at_ms: Option<u64>,
+    pub duration_secs: f64,
+}
+
+/// Every finalized session under `recordings_dir` that holds audio, oldest
+/// first. Read-only: nothing on disk is touched. The app compares this list
+/// with its database at launch, so a session that finished on disk but
+/// never reached the database (a crash between the two) is still found.
+pub fn finalized_sessions(recordings_dir: &Path) -> Vec<FinalizedSession> {
+    let Ok(entries) = fs::read_dir(recordings_dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<FinalizedSession> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| {
+            let session_dir = e.path();
+            let m = Manifest::load(&session_dir).ok()?;
+            if m.status != SessionStatus::Finalized || m.total_samples() == 0 {
+                return None;
+            }
+            Some(FinalizedSession {
+                recording_id: e.file_name().to_string_lossy().into_owned(),
+                session_dir,
+                account_id: m.account_id.clone(),
+                started_at_ms: m.started_at_ms,
+                stopped_at_ms: m.stopped_at_ms,
+                duration_secs: m.duration_secs(),
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.recording_id.cmp(&b.recording_id));
+    found
+}
+
 /// Recover one session directory. Returns None if it was already finalized,
 /// or if a live writer still holds the session lock (never touch a recording
 /// that is actively being written).
@@ -186,6 +228,39 @@ mod tests {
         // Once the writer finishes, there is nothing to recover either.
         w.finish().unwrap();
         assert!(recover_all(dir.path(), "fallback-acc").unwrap().is_empty());
+    }
+
+    #[test]
+    fn finalized_sessions_lists_only_finished_sessions_with_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        // Finished, with audio.
+        let done = dir.path().join("rec-done");
+        fs::create_dir_all(&done).unwrap();
+        let mut w = wav::WavChunkWriter::create(&done.join("chunk-00000.wav"), TARGET_SAMPLE_RATE).unwrap();
+        w.write_samples(&vec![1i16; 16_000], u64::MAX).unwrap();
+        w.finalize().unwrap();
+        let mut m = Manifest::new("rec-done".into(), "acc".into(), TARGET_SAMPLE_RATE, 1_000);
+        m.chunks.push(crate::manifest::ChunkMeta { file: "chunk-00000.wav".into(), samples: 16_000, finalized: true });
+        m.status = SessionStatus::Finalized;
+        m.stopped_at_ms = Some(2_000);
+        m.store(&done).unwrap();
+        // Still recording.
+        let live = dir.path().join("rec-live");
+        fs::create_dir_all(&live).unwrap();
+        Manifest::new("rec-live".into(), "acc".into(), TARGET_SAMPLE_RATE, 1_000).store(&live).unwrap();
+        // Finished but empty.
+        let empty = dir.path().join("rec-empty");
+        fs::create_dir_all(&empty).unwrap();
+        let mut e = Manifest::new("rec-empty".into(), "acc".into(), TARGET_SAMPLE_RATE, 1_000);
+        e.status = SessionStatus::Finalized;
+        e.store(&empty).unwrap();
+
+        let found = finalized_sessions(dir.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].recording_id, "rec-done");
+        assert_eq!(found[0].account_id, "acc");
+        assert!((found[0].duration_secs - 1.0).abs() < 1e-9);
+        assert!(finalized_sessions(&dir.path().join("missing")).is_empty());
     }
 
     #[test]

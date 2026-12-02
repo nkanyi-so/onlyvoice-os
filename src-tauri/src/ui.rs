@@ -364,18 +364,19 @@ pub fn ui_delete_recording(app: AppHandle, id: String) -> Result<(), String> {
         return Err("invalid recording id".into());
     }
     let session_dir = state.recordings_dir.join(&id);
-    {
-        let store = state.store.lock_safe();
-        store
-            .delete_recording(&state.account_id, &id)
-            .map_err(|e| e.to_string())?;
-    }
-    // Only after the row is gone; a failure here leaves an orphan dir, which
-    // is harmless (recovery ignores finalized sessions) and disk-visible.
+    // Audio first, then the row, under the store lock. Launch registers any
+    // finished session that has no row, so deleting the row first and then
+    // failing on the files would bring a deleted recording back.
+    let store = state.store.lock_safe();
+    store
+        .get_recording(&state.account_id, &id)
+        .map_err(|e| e.to_string())?;
     if session_dir.exists() {
         std::fs::remove_dir_all(&session_dir).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    store
+        .delete_recording(&state.account_id, &id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
