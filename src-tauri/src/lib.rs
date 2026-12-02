@@ -284,8 +284,12 @@ pub fn run() {
             // there would be no way to reach the window at all.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
-                let _ = app.emit("ov://open-view", "history");
                 if let Some(w) = app.get_webview_window("main") {
+                    // Only a hidden window is sent to the list of takes; one
+                    // already showing (settings, say) is left as it is.
+                    if !w.is_visible().unwrap_or(false) {
+                        let _ = app.emit("ov://open-view", "history");
+                    }
                     let _ = w.show();
                     let _ = w.set_focus();
                 }

@@ -97,6 +97,7 @@ export default function App() {
   const limitRef = useRef<number>(PAGE);
   const sinceRef = useRef<number | null>(null);
   const loadingMoreRef = useRef<boolean>(false);
+  const takesRef = useRef<Take[]>([]);
 
   const loadSettings = useCallback(async () => {
     // Never checks the Keychain: this runs at launch, in a hidden window.
@@ -128,6 +129,7 @@ export default function App() {
       api.takeTimes(false).catch(() => []),
       api.takeTimes(true).catch(() => []),
     ]);
+    takesRef.current = list;
     setTakes(list);
     setTimes(kept);
     setDiscardedCount(gone.length);
@@ -152,7 +154,9 @@ export default function App() {
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current) return;
     loadingMoreRef.current = true;
-    limitRef.current += PAGE;
+    // From what is on screen, which after a jump is more than the limit.
+    limitRef.current =
+      Math.max(limitRef.current, takesRef.current.length) + PAGE;
     await refresh();
     loadingMoreRef.current = false;
   }, [refresh]);

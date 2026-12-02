@@ -277,7 +277,7 @@ impl Store {
             "SELECT substr(t.text, 1, ?3), t.engine FROM transcripts t
              JOIN recordings rec ON rec.id = t.recording_id
              WHERE t.recording_id = ?2 AND rec.account_id = ?1
-             ORDER BY t.created_at_ms DESC LIMIT 1",
+             ORDER BY t.created_at_ms DESC, t.rowid DESC LIMIT 1",
         )?;
         let mut rows = stmt.query_map(params![account_id, recording_id, chars], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -477,7 +477,7 @@ impl Store {
         self.get_recording(account_id, recording_id)?;
         let mut stmt = self.conn().prepare(
             "SELECT id, recording_id, engine, text, edited_text, segments_json, created_at_ms
-             FROM transcripts WHERE recording_id = ?1 ORDER BY created_at_ms ASC",
+             FROM transcripts WHERE recording_id = ?1 ORDER BY created_at_ms ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(params![recording_id], |r| {
             Ok(Transcript {

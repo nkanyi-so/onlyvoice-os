@@ -101,9 +101,55 @@ fn rows_to_reach(times: &[u64], limit: u32, since_ms: Option<u64>) -> u32 {
     limit.max(u32::try_from(reaching).unwrap_or(u32::MAX))
 }
 
-/// The newest `limit` takes, or more when `since_ms` asks the list to reach
-/// back to a day further down ("jump to a day"). The window asks for a
-/// screenful and then for more as the list is scrolled.
+/// The rows of the list. For kept takes: the newest `limit`, or more when
+/// `since_ms` asks the list to reach back to a day further down ("jump to
+/// a day"). For discarded takes: all of them, however many takes have been
+/// made since, because each must stay reachable for its whole day of grace.
+///
+/// Discards are a settings value, not a column, so they are filtered here
+/// after the query. The query therefore asks for enough extra rows to make
+/// up for the ones filtered out, and the result is cut to `limit` after.
+fn list_rows(
+    store: &ov_store::Store,
+    account_id: &str,
+    search: Option<&str>,
+    limit: u32,
+    want_discarded: bool,
+    since_ms: Option<u64>,
+) -> Result<Vec<RecordingRow>, String> {
+    let discards = crate::discard::load(store, account_id);
+    let mut limit = limit;
+    if since_ms.is_some() && search.is_none() && !want_discarded {
+        let times: Vec<u64> = store
+            .recording_times(account_id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|(id, _)| !discards.contains_key(id))
+            .map(|(_, at)| at)
+            .collect();
+        limit = rows_to_reach(&times, limit, since_ms);
+    }
+    let fetch = if want_discarded {
+        u32::MAX
+    } else {
+        limit.saturating_add(u32::try_from(discards.len()).unwrap_or(u32::MAX))
+    };
+    let recs = store
+        .list_recordings(account_id, fetch, search)
+        .map_err(|e| e.to_string())?;
+    let mut rows: Vec<RecordingRow> = recs
+        .iter()
+        .filter(|r| discards.contains_key(&r.id) == want_discarded)
+        .map(|r| row_from(store, account_id, r, &discards))
+        .collect();
+    if !want_discarded {
+        rows.truncate(limit as usize);
+    }
+    Ok(rows)
+}
+
+/// The window asks for a screenful and then for more as the list is
+/// scrolled; see [`list_rows`].
 #[tauri::command]
 pub fn ui_list_recordings(
     app: AppHandle,
@@ -114,29 +160,14 @@ pub fn ui_list_recordings(
 ) -> Result<Vec<RecordingRow>, String> {
     let state = app.state::<AppState>();
     let store = state.store.lock_safe();
-    let search = search.as_deref().filter(|s| !s.trim().is_empty());
-    let mut limit = limit.unwrap_or(200);
-    if since_ms.is_some() && search.is_none() {
-        let times: Vec<u64> = store
-            .recording_times(&state.account_id)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|(_, at)| at)
-            .collect();
-        limit = rows_to_reach(&times, limit, since_ms);
-    }
-    let recs = store
-        .list_recordings(&state.account_id, limit, search)
-        .map_err(|e| e.to_string())?;
-    // History shows kept recordings; the "Discarded" view shows only the
-    // thrown-away takes that are still recoverable.
-    let want_discarded = discarded.unwrap_or(false);
-    let discards = crate::discard::load(&store, &state.account_id);
-    Ok(recs
-        .iter()
-        .filter(|r| discards.contains_key(&r.id) == want_discarded)
-        .map(|r| row_from(&store, &state.account_id, r, &discards))
-        .collect())
+    list_rows(
+        &store,
+        &state.account_id,
+        search.as_deref().filter(|s| !s.trim().is_empty()),
+        limit.unwrap_or(200),
+        discarded.unwrap_or(false),
+        since_ms,
+    )
 }
 
 /// When each kept take started, newest first (or each discarded one).
@@ -906,7 +937,69 @@ pub fn ui_hud_interactive(app: AppHandle, interactive: bool) {
 
 #[cfg(test)]
 mod list_reach_tests {
-    use super::rows_to_reach;
+    use super::{list_rows, rows_to_reach};
+    use ov_store::{RecordingStatus, Store};
+
+    /// A store with takes "t0".."tN", t0 the oldest, one second apart.
+    fn store_with_takes(n: u64) -> (Store, String) {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.create_account("Me").unwrap().id;
+        for i in 0..n {
+            let id = format!("t{i}");
+            store
+                .insert_recording(&id, &account, "/tmp/x", 1_000 * (i + 1), None)
+                .unwrap();
+            store
+                .finish_recording(
+                    &account,
+                    &id,
+                    1_000 * (i + 1) + 500,
+                    0.5,
+                    false,
+                    RecordingStatus::Done,
+                )
+                .unwrap();
+        }
+        (store, account)
+    }
+
+    fn ids(rows: &[super::RecordingRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    /// A discarded take must stay reachable for its whole day of grace,
+    /// however many takes have been made since: the Discarded view is never
+    /// cut to the newest few.
+    #[test]
+    fn a_discarded_take_is_listed_however_many_takes_came_after_it() {
+        let (store, account) = store_with_takes(40);
+        crate::discard::mark(&store, &account, "t1", 5).unwrap();
+        // A page of 10: the discard is 38 takes down, far outside it.
+        let discarded = list_rows(&store, &account, None, 10, true, None).unwrap();
+        assert_eq!(ids(&discarded), ["t1"]);
+        // And it is not in the kept list at any depth.
+        let kept = list_rows(&store, &account, None, 100, false, None).unwrap();
+        assert_eq!(kept.len(), 39);
+        assert!(!ids(&kept).contains(&"t1"));
+    }
+
+    /// Discards inside a page must not shorten it: a short page reads as
+    /// "that was everything" and would hide the takes after it.
+    #[test]
+    fn a_page_of_kept_takes_is_full_even_with_discards_inside_it() {
+        let (store, account) = store_with_takes(40);
+        for id in ["t39", "t37", "t30"] {
+            crate::discard::mark(&store, &account, id, 5).unwrap();
+        }
+        let page = list_rows(&store, &account, None, 10, false, None).unwrap();
+        assert_eq!(page.len(), 10);
+        assert_eq!(page[0].id, "t38");
+        // Reaching back to a time counts kept takes only: t20 started at
+        // 21 000 ms, and 17 kept takes started at or after it.
+        let reached = list_rows(&store, &account, None, 10, false, Some(21_000)).unwrap();
+        assert_eq!(reached.len(), 17);
+        assert_eq!(reached.last().unwrap().id, "t20");
+    }
 
     /// Jumping to a day asks for every take back to that day, never fewer
     /// than a normal screenful.

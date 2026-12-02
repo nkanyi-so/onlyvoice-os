@@ -93,7 +93,10 @@ export function Sidebar({
     const heading = list?.querySelector<HTMLElement>(
       `[data-day="${jump.start}"]`,
     );
-    if (list && heading) list.scrollTop = heading.offsetTop;
+    // The day's section, not its heading: a heading that is stuck at the
+    // top reports where it is stuck, not where its day begins.
+    const section = heading?.parentElement;
+    if (list && section) list.scrollTop = section.offsetTop;
   }, [jump]);
 
   // Load earlier takes as the end of the list comes into view. The button
