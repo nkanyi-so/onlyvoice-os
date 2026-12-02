@@ -33,4 +33,5 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Models download to `~/Library/Application Support/com.onlyvoice.app/models`
 via `./target/release/ov_bench --models-dir <dir> --download` (checksums
-verified; the only network call in the codebase).
+verified). That download is the only call that leaves this Mac; the polish
+step talks to Ollama on `127.0.0.1` only and never follows redirects.

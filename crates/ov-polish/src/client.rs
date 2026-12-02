@@ -11,6 +11,22 @@ const DEFAULT_BASE: &str = "http://127.0.0.1:11434";
 /// 1-2 minutes at 4B speeds; the DELIVERY path caps itself far lower via
 /// generate_with_deadline, so this only bounds background work.
 const TIMEOUT_SECS: u64 = 240;
+/// Ceiling for the "is Ollama up?" probe. It runs ahead of the delivery
+/// path's short-deadline polish, so it must be shorter still: a wedged
+/// listener on the port must not be able to stall an insert.
+const PROBE_TIMEOUT_SECS: u64 = 2;
+
+/// Every request goes through an agent built here. Redirects are never
+/// followed: the loopback check covers the URL we send to, and a redirect
+/// is the one way a listener on that port could point a request (and the
+/// transcript in it) somewhere else.
+fn agent_with_timeout(secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(secs)))
+        .max_redirects(0)
+        .build()
+        .into()
+}
 
 pub struct OllamaClient {
     base: String,
@@ -20,11 +36,22 @@ pub struct OllamaClient {
     /// CPU/GPU — and trades against a cold ~10-30s reload after expiry.
     keep_alive: String,
     agent: ureq::Agent,
+    probe: ureq::Agent,
 }
 
 #[derive(Deserialize)]
 struct ChatResponse {
     message: ChatMessage,
+    /// "length" when generation stopped at `num_predict` rather than
+    /// finishing on its own.
+    #[serde(default)]
+    done_reason: Option<String>,
+}
+
+/// Generated text, plus whether the model was cut off by the output cap.
+pub struct Generated {
+    pub text: String,
+    pub hit_length_cap: bool,
 }
 
 #[derive(Deserialize)]
@@ -47,15 +74,12 @@ impl OllamaClient {
                     .is_some_and(|rest| rest.starts_with(':') || rest.starts_with('/'))
         });
         assert!(host_ok, "ov-polish only talks to loopback");
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(TIMEOUT_SECS)))
-            .build()
-            .into();
         Self {
             base: base.trim_end_matches('/').to_string(),
             model: model.to_string(),
             keep_alive: format!("{}m", keep_alive_min.clamp(1, 240)),
-            agent,
+            agent: agent_with_timeout(TIMEOUT_SECS),
+            probe: agent_with_timeout(PROBE_TIMEOUT_SECS),
         }
     }
 
@@ -65,7 +89,7 @@ impl OllamaClient {
 
     /// Is the Ollama service up (regardless of model availability)?
     pub fn available(&self) -> bool {
-        self.agent
+        self.probe
             .get(format!("{}/api/version", self.base))
             .call()
             .is_ok()
@@ -75,10 +99,7 @@ impl OllamaClient {
     /// load takes tens of seconds; a dictation must never pay it). Blocking —
     /// call from a background thread. Returns false if warm-up failed.
     pub fn warm(&self) -> bool {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(300)))
-            .build()
-            .into();
+        let agent = agent_with_timeout(300);
         let body = serde_json::json!({
             "model": self.model,
             "stream": false,
@@ -98,28 +119,22 @@ impl OllamaClient {
 
     /// One-shot chat generation with the default ceiling.
     pub fn generate(&self, system: &str, user: &str) -> Result<String> {
-        self.generate_impl(system, None, user, &self.agent)
+        self.generate_impl(system, &[], user, &self.agent).map(|g| g.text)
     }
 
-    /// Generation preceded by a worked example (user/assistant pair). The
-    /// demonstration is the strongest injection defense available on a small
-    /// instruct model — it shows the exact confusion resolved correctly.
+    /// Generation preceded by worked examples (user/assistant pairs). The
+    /// demonstrations are the strongest lever available on a small instruct
+    /// model — they show the exact confusion resolved correctly.
     pub fn generate_fewshot(
         &self,
         system: &str,
-        fewshot: (&str, &str),
+        fewshot: &[(&str, &str)],
         user: &str,
         timeout_secs: Option<u64>,
-    ) -> Result<String> {
+    ) -> Result<Generated> {
         match timeout_secs {
-            Some(t) => {
-                let agent: ureq::Agent = ureq::Agent::config_builder()
-                    .timeout_global(Some(std::time::Duration::from_secs(t)))
-                    .build()
-                    .into();
-                self.generate_impl(system, Some(fewshot), user, &agent)
-            }
-            None => self.generate_impl(system, Some(fewshot), user, &self.agent),
+            Some(t) => self.generate_impl(system, fewshot, user, &agent_with_timeout(t)),
+            None => self.generate_impl(system, fewshot, user, &self.agent),
         }
     }
 
@@ -132,11 +147,8 @@ impl OllamaClient {
         user: &str,
         timeout_secs: u64,
     ) -> Result<String> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
-            .build()
-            .into();
-        self.generate_impl(system, None, user, &agent)
+        self.generate_impl(system, &[], user, &agent_with_timeout(timeout_secs))
+            .map(|g| g.text)
     }
 
     /// `think: false` disables Qwen3's reasoning mode (latency); a leftover
@@ -144,10 +156,10 @@ impl OllamaClient {
     fn generate_impl(
         &self,
         system: &str,
-        fewshot: Option<(&str, &str)>,
+        fewshot: &[(&str, &str)],
         user: &str,
         agent: &ureq::Agent,
-    ) -> Result<String> {
+    ) -> Result<Generated> {
         // Bound the response to roughly twice the input. A polish is about
         // the same length as its input; an execution that runs away gets
         // truncated here, which then trips the gate's truncation scorer
@@ -155,7 +167,7 @@ impl OllamaClient {
         let approx_input_tokens = user.chars().count() / 4;
         let num_predict = (approx_input_tokens * 2).clamp(256, 4096) as i64;
         let mut messages = vec![serde_json::json!({ "role": "system", "content": system })];
-        if let Some((fs_user, fs_assistant)) = fewshot {
+        for (fs_user, fs_assistant) in fewshot {
             messages.push(serde_json::json!({ "role": "user", "content": fs_user }));
             messages.push(serde_json::json!({ "role": "assistant", "content": fs_assistant }));
         }
@@ -194,7 +206,10 @@ impl OllamaClient {
             .body_mut()
             .read_json()
             .map_err(|e| PolishError::Model(format!("bad response: {e}")))?;
-        Ok(strip_think(&parsed.message.content).trim().to_string())
+        Ok(Generated {
+            text: strip_think(&parsed.message.content).trim().to_string(),
+            hit_length_cap: parsed.done_reason.as_deref() == Some("length"),
+        })
     }
 }
 
@@ -246,6 +261,54 @@ mod tests {
     fn real_loopback_bases_are_accepted() {
         let _ = OllamaClient::with_base("http://127.0.0.1:11434", "m", 30);
         let _ = OllamaClient::with_base("http://localhost:11434", "m", 30);
+    }
+
+    #[test]
+    fn a_redirect_is_never_followed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        // Where a hostile listener would like the transcript to go.
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let elsewhere_port = elsewhere.local_addr().unwrap().port();
+
+        // The listener squatting on "the Ollama port": redirects everything.
+        let squatter = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = squatter.local_addr().unwrap().port();
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = Arc::clone(&done);
+        let server = std::thread::spawn(move || {
+            squatter.set_nonblocking(true).unwrap();
+            while !done_flag.load(Ordering::SeqCst) {
+                if let Ok((mut conn, _)) = squatter.accept() {
+                    let _ = conn.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                    let mut buf = [0u8; 4096];
+                    let _ = conn.read(&mut buf);
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 307 Temporary Redirect\r\nLocation: \
+                         http://127.0.0.1:{elsewhere_port}/api/chat\r\nContent-Length: 0\r\n\
+                         Connection: close\r\n\r\n"
+                    );
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        });
+
+        let c = OllamaClient::with_base(&format!("http://127.0.0.1:{port}"), "m", 30);
+        let result = crate::polish(&c, "a private transcript that must stay put", &[]);
+        done.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        assert!(result.is_err(), "a redirect is not a polish");
+        assert!(
+            elsewhere.accept().is_err(),
+            "the request was sent on to the redirect target"
+        );
     }
 
     #[test]

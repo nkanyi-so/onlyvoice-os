@@ -29,6 +29,9 @@ pub struct RecordingRow {
     pub audio_deleted: bool,
     pub first_line: Option<String>,
     pub engine: Option<String>,
+    /// Thrown away mid-capture; recoverable until `discard_expires_at_ms`.
+    pub discarded: bool,
+    pub discard_expires_at_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -49,7 +52,13 @@ pub struct RecordingDetail {
     pub polish_issues: Option<String>,
 }
 
-fn row_from(store: &ov_store::Store, account: &str, r: &ov_store::Recording) -> RecordingRow {
+fn row_from(
+    store: &ov_store::Store,
+    account: &str,
+    r: &ov_store::Recording,
+    discards: &crate::discard::Discards,
+) -> RecordingRow {
+    let discarded_at = discards.get(&r.id).copied();
     let (first_line, engine) = store
         .transcripts_for(account, &r.id)
         .ok()
@@ -69,6 +78,8 @@ fn row_from(store: &ov_store::Store, account: &str, r: &ov_store::Recording) -> 
         audio_deleted: r.audio_deleted_at_ms.is_some(),
         first_line,
         engine,
+        discarded: discarded_at.is_some(),
+        discard_expires_at_ms: discarded_at.map(|at| at + crate::discard::GRACE_MS),
     }
 }
 
@@ -77,6 +88,7 @@ pub fn ui_list_recordings(
     app: AppHandle,
     search: Option<String>,
     limit: Option<u32>,
+    discarded: Option<bool>,
 ) -> Result<Vec<RecordingRow>, String> {
     let state = app.state::<AppState>();
     let store = state.store.lock().unwrap();
@@ -87,9 +99,14 @@ pub fn ui_list_recordings(
             search.as_deref().filter(|s| !s.trim().is_empty()),
         )
         .map_err(|e| e.to_string())?;
+    // History shows kept recordings; the "Discarded" view shows only the
+    // thrown-away takes that are still recoverable.
+    let want_discarded = discarded.unwrap_or(false);
+    let discards = crate::discard::load(&store, &state.account_id);
     Ok(recs
         .iter()
-        .map(|r| row_from(&store, &state.account_id, r))
+        .filter(|r| discards.contains_key(&r.id) == want_discarded)
+        .map(|r| row_from(&store, &state.account_id, r, &discards))
         .collect())
 }
 
@@ -111,7 +128,12 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
             .and_then(|ps| ps.into_iter().last())
     });
     Ok(RecordingDetail {
-        row: row_from(&store, &state.account_id, &rec),
+        row: row_from(
+            &store,
+            &state.account_id,
+            &rec,
+            &crate::discard::load(&store, &state.account_id),
+        ),
         transcript_id: latest.map(|t| t.id.clone()),
         transcript: latest.map(|t| t.edited_text.clone().unwrap_or_else(|| t.text.clone())),
         segments_json: latest.and_then(|t| t.segments_json.clone()),
@@ -128,7 +150,7 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
 
 /// Re-run polish for a recording (SPEC: "re-polish any past recording").
 /// Background; the review refreshes via history-changed.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ui_repolish(app: AppHandle, id: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     if !state.polish.available() {
@@ -253,7 +275,9 @@ pub fn ui_learn_from_history(app: AppHandle) -> Result<(usize, usize), String> {
 
 /// Run a one-shot action (summary, key points, …) over a recording's best
 /// available text. Local model only; the output is stored and returned.
-#[tauri::command]
+// async: this waits on the model for up to 90s and must not hold the main
+// thread (which also serves the recording hotkey).
+#[tauri::command(async)]
 pub fn ui_run_action(app: AppHandle, id: String, action: String) -> Result<String, String> {
     let state = app.state::<AppState>();
     let act = ov_polish::Action::parse(&action).ok_or_else(|| format!("unknown action {action}"))?;
@@ -382,6 +406,8 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
         store
             .set_recording_status(&state.account_id, &id, ov_store::RecordingStatus::Transcribing)
             .map_err(|e| e.to_string())?;
+        // Transcribing a discarded take is a decision to keep it.
+        let _ = crate::discard::unmark(&store, &state.account_id, &id);
         rec
     };
     if hud {
@@ -409,9 +435,12 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
     let state = app.state::<AppState>();
+    // Probe before taking the store lock: a network wait must never be held
+    // against the lock the recording path needs.
+    let ollama_available = state.polish.available();
     let store = state.store.lock().unwrap();
     let get = |k: &str| store.get_setting(&state.account_id, k).ok().flatten();
     Ok(serde_json::json!({
@@ -420,11 +449,116 @@ pub fn ui_get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
         "asr_engine": get("asr_engine").unwrap_or_else(|| "whisper-large-v3-turbo-q5".into()),
         "polish_enabled": get("polish_enabled").unwrap_or_else(|| "true".into()),
         "polish_keepalive_min": get("polish_keepalive_min").unwrap_or_else(|| "30".into()),
-        "polish_model": state.polish.model().to_string(),
-        "ollama_available": state.polish.available(),
+        // The stored choice (applies on next launch) and what is loaded now.
+        "polish_model": get("polish_model").unwrap_or_else(|| state.polish.model().to_string()),
+        "polish_model_running": state.polish.model().to_string(),
+        "ollama_available": ollama_available,
         "hotkey": "⌥Space",
         "account_name": store.get_account(&state.account_id).map(|a| a.display_name).unwrap_or_default(),
     }))
+}
+
+/// Discard the take being captured (the HUD and tray route here too).
+#[tauri::command]
+pub fn ui_discard_recording(app: AppHandle, restart: bool) {
+    pipeline::discard_recording(app, restart);
+}
+
+/// Bring a discarded take back: transcribe it and open it in review.
+#[tauri::command]
+pub fn ui_recover_discarded(app: AppHandle, id: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    guard_not_live(&state, &id)?;
+    pipeline::recover_discarded(app.clone(), id)
+}
+
+/// Check a setting value before it is stored; returns the normalized value.
+/// The key allowlist alone is not enough: a non-numeric threshold silently
+/// disables the review route, and a cloud-hosted polish model would send
+/// transcript text off this Mac.
+pub fn validate_setting(key: &str, value: &str) -> Result<String, String> {
+    let value = value.trim();
+    match key {
+        "insert_threshold_secs" => match value.parse::<u32>() {
+            Ok(secs) if secs <= 3600 => Ok(secs.to_string()),
+            _ => Err("threshold must be a whole number of seconds (0 = always review)".into()),
+        },
+        "audio_retention_days" => match value.parse::<u32>() {
+            Ok(days) if days <= 3650 => Ok(days.to_string()),
+            _ => Err("retention must be a whole number of days (0 = keep forever)".into()),
+        },
+        "asr_engine" => ov_asr::EngineId::parse(value)
+            .map(|_| value.to_string())
+            .ok_or_else(|| format!("unknown transcription engine {value}")),
+        "polish_enabled" => match value {
+            "true" | "false" => Ok(value.to_string()),
+            _ => Err("polish_enabled must be true or false".into()),
+        },
+        "polish_keepalive_min" => match value.parse::<u32>() {
+            Ok(min) if (1..=240).contains(&min) => Ok(min.to_string()),
+            _ => Err("keep-alive must be between 1 and 240 minutes".into()),
+        },
+        "polish_model" => {
+            let well_formed = !value.is_empty()
+                && value.len() <= 100
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/'));
+            if !well_formed {
+                return Err("that doesn't look like an Ollama model name".into());
+            }
+            // Ollama's hosted models carry a "cloud" tag and run on
+            // ollama.com — transcript text would leave this Mac.
+            let tag = value.rsplit_once(':').map(|(_, tag)| tag).unwrap_or("");
+            if tag.to_ascii_lowercase().contains("cloud") {
+                return Err("cloud-hosted models are not allowed — polish stays on this Mac".into());
+            }
+            Ok(value.to_string())
+        }
+        other => Err(format!("unknown setting {other}")),
+    }
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::validate_setting;
+
+    #[test]
+    fn well_formed_values_are_accepted_and_normalized() {
+        assert_eq!(validate_setting("insert_threshold_secs", " 45 ").unwrap(), "45");
+        assert_eq!(validate_setting("insert_threshold_secs", "0").unwrap(), "0");
+        assert_eq!(validate_setting("audio_retention_days", "365").unwrap(), "365");
+        assert_eq!(validate_setting("polish_enabled", "false").unwrap(), "false");
+        assert_eq!(validate_setting("polish_keepalive_min", "60").unwrap(), "60");
+        assert!(validate_setting("asr_engine", "whisper-large-v3-turbo-q5").is_ok());
+        for model in ["qwen3:4b-instruct", "gemma3:12b", "hf.co/org/model-GGUF:Q4_K_M"] {
+            assert_eq!(validate_setting("polish_model", model).unwrap(), model);
+        }
+    }
+
+    #[test]
+    fn values_that_would_break_routing_are_rejected() {
+        for bad in ["NaN", "inf", "-1", "45.5", "", "always"] {
+            assert!(validate_setting("insert_threshold_secs", bad).is_err(), "{bad}");
+        }
+        assert!(validate_setting("polish_keepalive_min", "0").is_err());
+        assert!(validate_setting("polish_enabled", "yes").is_err());
+        assert!(validate_setting("asr_engine", "whisper-huge").is_err());
+    }
+
+    #[test]
+    fn cloud_and_malformed_polish_models_are_rejected() {
+        for bad in [
+            "gpt-oss:120b-cloud",
+            "qwen3-coder:480b-CLOUD",
+            "glm-4.6:cloud",
+            "",
+            "model name with spaces",
+            "model;rm -rf",
+        ] {
+            assert!(validate_setting("polish_model", bad).is_err(), "{bad}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -440,6 +574,7 @@ pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), 
     if !ALLOWED.contains(&key.as_str()) {
         return Err(format!("unknown setting {key}"));
     }
+    let value = validate_setting(&key, &value)?;
     let state = app.state::<AppState>();
     let store = state.store.lock().unwrap();
     store

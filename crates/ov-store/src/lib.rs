@@ -67,6 +67,8 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Deleted transcripts are overwritten in the file, not just unlinked.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         let mut store = Self { conn };
         schema::migrate(&mut store.conn)?;
         Ok(store)

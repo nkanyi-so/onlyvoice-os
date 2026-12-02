@@ -10,12 +10,14 @@
 //! workspace — is [`models::download`], invoked explicitly, verifying a
 //! pinned SHA-256 for every file before it is trusted.
 
+pub mod disfluency;
 pub mod engine;
 pub mod gate;
 pub mod models;
 pub mod vocab;
 pub mod wer;
 
+pub use disfluency::strip_disfluencies;
 pub use engine::{AsrEngine, AsrResult, AsrSegment, EngineId};
 pub use gate::{analyze_audio, gate, AudioStats, GateFlag};
 pub use models::{download, is_installed, ModelFile, ModelSpec, MODELS};
