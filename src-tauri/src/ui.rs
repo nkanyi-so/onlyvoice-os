@@ -54,6 +54,9 @@ pub struct RecordingDetail {
     /// The newest rewrite of this take, when one was ever made. Its
     /// existence means the transcript text was sent to the hosted model.
     pub rewrite_id: Option<String>,
+    /// True once this take's text has been sent for a rewrite, whether or
+    /// not anything usable came back. The window's trust line follows it.
+    pub rewrite_sent: bool,
     pub rewrite: Option<String>,
     pub rewrite_model: Option<String>,
     /// Some ⇒ the checker set this rewrite aside; the take stays at Clean
@@ -158,6 +161,9 @@ pub fn ui_recording_detail(app: AppHandle, id: String) -> Result<RecordingDetail
             .and_then(|p| p.gate_issues.clone())
             .filter(|s| !s.is_empty()),
         rewrite_id: rewrite.as_ref().map(|p| p.id.clone()),
+        // A stored rewrite proves a send too (takes from before the mark).
+        rewrite_sent: rewrite.is_some()
+            || crate::rewrite::was_sent(&store, &state.account_id, &rec.id),
         rewrite: rewrite
             .as_ref()
             .map(|p| p.edited_text.clone().unwrap_or_else(|| p.text.clone())),
@@ -236,7 +242,8 @@ pub fn ui_rewrite(app: AppHandle, id: String) -> Result<(), String> {
             "ov://rewrite",
             serde_json::json!({ "recording_id": id, "state": "start" }),
         );
-        let result = crate::pipeline::rewrite_and_store(&state, &Some(transcript_id), &raw, None);
+        let result =
+            crate::pipeline::rewrite_and_store(&state, &id, &Some(transcript_id), &raw, None);
         if let crate::rewrite::Attempt::Unavailable(why) = &result {
             let _ = handle.emit("ov://notice", format!("{why} — Clean used"));
         }
@@ -456,7 +463,9 @@ pub fn ui_delete_recording(app: AppHandle, id: String) -> Result<(), String> {
     }
     store
         .delete_recording(&state.account_id, &id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    crate::rewrite::forget_sent(&store, &state.account_id, &id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -528,6 +537,18 @@ fn retranscribe_impl(app: AppHandle, id: String, hud: bool) -> Result<(), String
         }
     });
     Ok(())
+}
+
+/// Other settings a change carries with it. Choosing Clean as the standing
+/// level asks for the local clean-up, so it switches that on if an earlier
+/// version had it off. Choosing As spoken or Rewrite asks for no such
+/// thing, and leaves an "off" alone.
+fn settings_implied_by(key: &str, value: &str) -> Vec<(&'static str, &'static str)> {
+    if key == "default_level" && value == "clean" {
+        vec![("polish_enabled", "true")]
+    } else {
+        Vec::new()
+    }
 }
 
 #[tauri::command(async)]
@@ -763,11 +784,8 @@ pub fn ui_set_setting(app: AppHandle, key: String, value: String) -> Result<(), 
     store
         .set_setting(&state.account_id, &key, &value)
         .map_err(|e| e.to_string())?;
-    // Clean is made for every take so it is there in the window, whatever
-    // the standing level. The old on/off switch is no longer shown; picking
-    // a level turns it back on.
-    if key == "default_level" {
-        let _ = store.set_setting(&state.account_id, "polish_enabled", "true");
+    for (also, to) in settings_implied_by(&key, &value) {
+        let _ = store.set_setting(&state.account_id, also, to);
     }
     if key == "asr_engine" || key == "polish_model" || key == "polish_keepalive_min" {
         let _ = app.emit("ov://notice", "Model change applies on next launch");
@@ -835,6 +853,24 @@ pub fn ui_review_insert(app: AppHandle, text: String) -> Result<(), String> {
 pub fn ui_hud_interactive(app: AppHandle, interactive: bool) {
     if let Some(w) = app.get_webview_window("hud") {
         let _ = w.set_ignore_cursor_events(!interactive);
+    }
+}
+
+#[cfg(test)]
+mod implied_setting_tests {
+    use super::settings_implied_by;
+
+    /// Only asking for Clean switches the local clean-up on. Picking As
+    /// spoken or Rewrite must not quietly undo an earlier "off".
+    #[test]
+    fn only_choosing_clean_turns_the_clean_up_on() {
+        assert_eq!(
+            settings_implied_by("default_level", "clean"),
+            vec![("polish_enabled", "true")]
+        );
+        assert!(settings_implied_by("default_level", "as_spoken").is_empty());
+        assert!(settings_implied_by("default_level", "rewrite").is_empty());
+        assert!(settings_implied_by("rewrite_enabled", "true").is_empty());
     }
 }
 

@@ -58,7 +58,7 @@ function TrustIndicator({ sent }: { sent: boolean }) {
 export default function App() {
   // index.html#settings opens straight on settings.
   const [view, setView] = useState<View>(() =>
-    window.location.hash === "#settings" ? "settings" : "words",
+    window.location.hash.startsWith("#settings") ? "settings" : "words",
   );
   const [takes, setTakes] = useState<Take[]>([]);
   const [search, setSearch] = useState<string>("");
@@ -167,8 +167,7 @@ export default function App() {
     open(id);
   };
 
-  const sent =
-    view === "words" && detail !== null && detail.rewrite_id !== null;
+  const sent = view === "words" && detail !== null && detail.rewrite_sent;
 
   return (
     <div className="window">

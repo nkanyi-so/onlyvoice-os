@@ -350,6 +350,7 @@ pub fn process_session(
                 let _ = app.emit("ov://state", "rewriting");
                 match rewrite_and_store(
                     &state,
+                    recording_id,
                     &transcript_id,
                     &result.text,
                     Some(DELIVERY_REWRITE_DEADLINE_SECS),
@@ -471,6 +472,7 @@ const DELIVERY_REWRITE_DEADLINE_SECS: u64 = 15;
 /// No lock is held while the request runs. With no key, nothing is sent.
 pub(crate) fn rewrite_and_store(
     state: &AppState,
+    recording_id: &str,
     transcript_id: &Option<String>,
     raw: &str,
     deadline_secs: Option<u64>,
@@ -486,19 +488,28 @@ pub(crate) fn rewrite_and_store(
             None => client,
         }
     });
-    crate::rewrite::attempt(client.as_ref(), raw, friendly_issues, |outcome, issues| {
-        let Some(tid) = transcript_id else { return };
-        let store = state.store.lock_safe();
-        let _ = store.insert_polish(
-            &state.account_id,
-            tid,
-            outcome.prompt_version,
-            &outcome.model,
-            &outcome.text,
-            issues,
-            Some(outcome.latency_ms),
-        );
-    })
+    crate::rewrite::attempt(
+        client.as_ref(),
+        raw,
+        friendly_issues,
+        || {
+            let store = state.store.lock_safe();
+            crate::rewrite::mark_sent(&store, &state.account_id, recording_id);
+        },
+        |outcome, issues| {
+            let Some(tid) = transcript_id else { return };
+            let store = state.store.lock_safe();
+            let _ = store.insert_polish(
+                &state.account_id,
+                tid,
+                outcome.prompt_version,
+                &outcome.model,
+                &outcome.text,
+                issues,
+                Some(outcome.latency_ms),
+            );
+        },
+    )
 }
 
 /// Visible to ui.rs (ui_repolish) without widening store_polish itself.
@@ -604,7 +615,7 @@ fn polish_in_background(
                 "ov://rewrite",
                 serde_json::json!({ "recording_id": recording_id, "state": "start" }),
             );
-            let result = rewrite_and_store(&state, &transcript_id, &raw, None);
+            let result = rewrite_and_store(&state, &recording_id, &transcript_id, &raw, None);
             if let Attempt::Unavailable(why) = &result {
                 let _ = app.emit("ov://notice", format!("{why} — Clean used"));
             }

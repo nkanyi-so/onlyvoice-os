@@ -292,7 +292,11 @@ export function SettingsView({
         </div>
       </section>
 
-      <details className="advanced">
+      {/* index.html#settings-advanced opens with this section showing. */}
+      <details
+        className="advanced"
+        open={window.location.hash === "#settings-advanced" || undefined}
+      >
         <summary>Advanced: speech model, local model, memory use</summary>
         <p>
           {ENGINE_NAMES[settings.asr_engine] ?? settings.asr_engine} for speech
@@ -487,7 +491,8 @@ function Advanced({
         className="row"
         style={{ flexDirection: "column", alignItems: "stretch" }}
       >
-        <span className="row-label">
+        {/* In this stacked row the label's 240px basis would be a height. */}
+        <span className="row-label" style={{ flex: "none" }}>
           Network
           <small>
             These are the only places OnlyVoice connects to. Audio is never sent

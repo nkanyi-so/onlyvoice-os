@@ -27,6 +27,8 @@ export type TakeDetail = {
   polish_latency_ms: number | null;
   polish_issues: string | null;
   rewrite_id: string | null;
+  /** True once this take's text was sent for a rewrite, whatever came back. */
+  rewrite_sent: boolean;
   rewrite: string | null;
   rewrite_model: string | null;
   rewrite_issues: string | null;

@@ -21,6 +21,9 @@ use objc2::{class, msg_send};
 use tauri::{AppHandle, Manager};
 
 pub const SHOT_VAR: &str = "ONLYVOICE_DEMO_SHOT";
+/// Optional: scroll the page down this many points before the picture. A
+/// page taller than the screen is pictured in pieces and joined afterwards.
+pub const SCROLL_VAR: &str = "ONLYVOICE_DEMO_SCROLL";
 
 /// `NSBitmapImageFileTypePNG`.
 const PNG: usize = 4;
@@ -39,12 +42,23 @@ pub fn snapshot_then_quit_if_asked(app: &AppHandle) {
     };
     let app = app.clone();
     std::thread::spawn(move || {
-        // Long enough for the page, its fonts and the first data to arrive.
-        std::thread::sleep(Duration::from_secs(4));
         let Some(window) = app.get_webview_window("main") else {
             app.exit(1);
             return;
         };
+        // Long enough for the page, its fonts and the first data to arrive.
+        std::thread::sleep(Duration::from_secs(4));
+        if let Some(down) = std::env::var(SCROLL_VAR)
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            // Room below the page, so the last piece scrolls as far as the
+            // others instead of stopping at the end.
+            let _ = window.eval(format!(
+                "document.body.style.paddingBottom = '3000px'; window.scrollTo(0, {down});"
+            ));
+            std::thread::sleep(Duration::from_millis(600));
+        }
         let quit = app.clone();
         let asked = window.with_webview(move |webview| {
             let done = Cell::new(Some((path, quit)));

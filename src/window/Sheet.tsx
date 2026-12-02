@@ -309,11 +309,35 @@ function TakeSheet({
         e.preventDefault();
         insert();
       }
-      if (e.key === "Escape") setMenuOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [insert]);
+
+  // The More menu closes on Esc (focus goes back to its button) and on a
+  // click or a focus move anywhere outside it.
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const outside = (e: Event) => {
+      if (e.target instanceof Node && !moreRef.current?.contains(e.target))
+        setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setMenuOpen(false);
+      moreButtonRef.current?.focus();
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   const run = async (what: () => Promise<void>, started: string) => {
     setMenuOpen(false);
@@ -456,8 +480,9 @@ function TakeSheet({
           <button className="act" onClick={copy} disabled={text.trim() === ""}>
             Copy
           </button>
-          <div className="more">
+          <div className="more" ref={moreRef}>
             <button
+              ref={moreButtonRef}
               className="act"
               aria-haspopup="true"
               aria-expanded={menuOpen}

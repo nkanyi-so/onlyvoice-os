@@ -296,16 +296,64 @@ impl Attempt {
     }
 }
 
+/// The takes whose text has been sent for a rewrite, as one JSON list of
+/// recording ids in the account's settings (the same way discards are
+/// kept: no new column, so no change to the database's shape).
+const SENT_KEY: &str = "rewrite_sent_recordings";
+
+fn sent_set(store: &Store, account_id: &str) -> std::collections::BTreeSet<String> {
+    store
+        .get_setting(account_id, SENT_KEY)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+fn save_sent(store: &Store, account_id: &str, sent: &std::collections::BTreeSet<String>) {
+    if let Ok(json) = serde_json::to_string(sent) {
+        let _ = store.set_setting(account_id, SENT_KEY, &json);
+    }
+}
+
+/// Record that this take's text is being sent to the rewrite service.
+pub fn mark_sent(store: &Store, account_id: &str, recording_id: &str) {
+    let mut sent = sent_set(store, account_id);
+    if sent.insert(recording_id.to_string()) {
+        save_sent(store, account_id, &sent);
+    }
+}
+
+/// Whether this take's text has ever been sent for a rewrite, whatever
+/// became of the request.
+pub fn was_sent(store: &Store, account_id: &str, recording_id: &str) -> bool {
+    sent_set(store, account_id).contains(recording_id)
+}
+
+/// Drop the mark for a take that has been deleted.
+pub fn forget_sent(store: &Store, account_id: &str, recording_id: &str) {
+    let mut sent = sent_set(store, account_id);
+    if sent.remove(recording_id) {
+        save_sent(store, account_id, &sent);
+    }
+}
+
 /// Send `text` for a rewrite and store what comes back against
 /// `transcript_id`. `client` is `None` when there is no key.
 ///
 /// `store_row` receives (prompt version, model, text, issues, latency) and
 /// is how the result reaches the database; passing it in keeps this
 /// function free of locks while the network call runs.
+///
+/// `about_to_send` runs once, immediately before the request leaves, and
+/// only if one does. It is how the take is marked as having sent its text
+/// (see [`mark_sent`]): before the request, so the mark holds whether the
+/// reply is used, set aside, fails, times out, or never comes.
 pub fn attempt(
     client: Option<&AnthropicClient>,
     text: &str,
     describe_issues: impl Fn(&[ov_polish::PolishIssue]) -> String,
+    about_to_send: impl FnOnce(),
     store_row: impl FnOnce(&ov_polish::RewriteOutcome, Option<&str>),
 ) -> Attempt {
     let Some(client) = client else {
@@ -314,6 +362,7 @@ pub fn attempt(
     if text.trim().is_empty() {
         return Attempt::Unavailable("nothing to rewrite".into());
     }
+    about_to_send();
     match ov_polish::rewrite(client, text) {
         Ok(outcome) if outcome.issues.is_empty() => {
             store_row(&outcome, None);
@@ -447,6 +496,7 @@ mod tests {
             None,
             "some dictated text",
             |_| String::new(),
+            || panic!("nothing may be marked as sent when there is no key"),
             |_, _| {
                 *stored.borrow_mut() = true;
             },
@@ -610,6 +660,7 @@ mod tests {
             Some(&client),
             SAID,
             |_| "issues".into(),
+            || {},
             |o, issues| {
                 *stored.borrow_mut() = Some((o.prompt_version, issues.map(str::to_string)));
             },
@@ -636,6 +687,7 @@ mod tests {
             Some(&client),
             SAID,
             |issues| format!("{} issue(s)", issues.len()),
+            || {},
             |o, issues| *stored.borrow_mut() = Some((o.text.clone(), issues.map(str::to_string))),
         );
         server.join().unwrap();
@@ -645,6 +697,98 @@ mod tests {
             .expect("a rejected rewrite is still stored");
         assert!(text.starts_with("Hi Thandi"));
         assert!(issues.is_some());
+    }
+
+    fn store_with_account() -> (Store, String) {
+        let store = Store::open_in_memory().unwrap();
+        let account = store.create_account("Me").unwrap().id;
+        (store, account)
+    }
+
+    /// The trust line in the window follows this mark. Once a request has
+    /// gone out, the take says so, even though nothing came back: here the
+    /// service is not there at all, so no rewrite is stored.
+    #[test]
+    fn a_take_is_marked_as_sent_even_when_the_rewrite_fails() {
+        let (store, account) = store_with_account();
+        // A port with nothing listening: the request leaves and fails.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client = AnthropicClient::with_base(
+            &format!("http://127.0.0.1:{port}"),
+            "k",
+            DEFAULT_REWRITE_MODEL,
+        );
+        assert!(!was_sent(&store, &account, "take-1"));
+        let stored = RefCell::new(false);
+        let result = attempt(
+            Some(&client),
+            SAID,
+            |_| String::new(),
+            || mark_sent(&store, &account, "take-1"),
+            |_, _| *stored.borrow_mut() = true,
+        );
+        assert!(matches!(result, Attempt::Unavailable(_)), "{result:?}");
+        assert!(!stored.into_inner(), "a failed request stores no rewrite");
+        assert!(
+            was_sent(&store, &account, "take-1"),
+            "the text left this Mac, so the take must say so"
+        );
+        // Only that take, and only that account.
+        assert!(!was_sent(&store, &account, "take-2"));
+        let other = store.create_account("Other").unwrap().id;
+        assert!(!was_sent(&store, &other, "take-1"));
+    }
+
+    /// The mark is made before the request, so it holds for a rewrite that
+    /// comes back and is set aside as well as for one that is used.
+    #[test]
+    fn a_take_is_marked_as_sent_when_the_rewrite_is_set_aside() {
+        let (store, account) = store_with_account();
+        let (base, server) = fake_api("Hi Thandi, the review lands this evening.");
+        let client = AnthropicClient::with_base(&base, "k", DEFAULT_REWRITE_MODEL);
+        let result = attempt(
+            Some(&client),
+            SAID,
+            |_| "set aside".into(),
+            || mark_sent(&store, &account, "take-1"),
+            |_, _| {},
+        );
+        server.join().unwrap();
+        assert!(matches!(result, Attempt::SetAside(_)), "{result:?}");
+        assert!(was_sent(&store, &account, "take-1"));
+    }
+
+    #[test]
+    fn nothing_is_marked_when_nothing_is_sent() {
+        let (store, account) = store_with_account();
+        // No key, and separately no words: neither sends a request.
+        let client = AnthropicClient::with_base("http://127.0.0.1:9", "k", DEFAULT_REWRITE_MODEL);
+        for (client, text) in [(None, SAID), (Some(&client), "   ")] {
+            let result = attempt(
+                client,
+                text,
+                |_| String::new(),
+                || mark_sent(&store, &account, "take-1"),
+                |_, _| {},
+            );
+            assert!(matches!(result, Attempt::Unavailable(_)), "{result:?}");
+        }
+        assert!(!was_sent(&store, &account, "take-1"));
+    }
+
+    #[test]
+    fn deleting_a_take_drops_its_mark_and_a_bad_setting_reads_as_none() {
+        let (store, account) = store_with_account();
+        mark_sent(&store, &account, "take-1");
+        mark_sent(&store, &account, "take-2");
+        forget_sent(&store, &account, "take-1");
+        assert!(!was_sent(&store, &account, "take-1"));
+        assert!(was_sent(&store, &account, "take-2"));
+        store.set_setting(&account, SENT_KEY, "not json").unwrap();
+        assert!(!was_sent(&store, &account, "take-2"));
     }
 
     #[test]
