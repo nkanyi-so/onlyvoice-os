@@ -92,7 +92,7 @@ Retention sources: developers.openai.com/api/docs/guides/your-data · developers
 
 ## 7. Your prior work — what exists and what to keep
 
-### `onlyvoice` (Electron, Nzim01/onlyvoice, ~17k LOC, runnable)
+### `onlyvoice` (Electron, the earlier private project, ~17k LOC, runnable)
 Two products in one repo: OnlyVoice (the dictation loop — feature-complete, in active use) + Meridian (~9k LOC context-layer experiment, irrelevant here). Pipeline: `Cmd+Shift+V` → hidden-BrowserWindow MediaRecorder (16kHz mono webm/opus) → optional OpenAI Realtime live preview → batch `gpt-4o-mini-transcribe` → `gpt-4o-mini` polish → SQLite + side-by-side UI with editable polished pane. **No auto-insertion into other apps** — results are copy-paste.
 
 **Salvage (high value):**
@@ -109,7 +109,7 @@ Recorder PWA → `/api/transcribe` (OpenAI `gpt-4o-mini-transcribe`) → same si
 
 **Salvage:** the prompts file (same jewels), `useRecorder.ts`+`audio.ts` (the mobile-Safari knowledge: no sampleRate constraint, ext-from-actual-mimeType, gesture-scoped AudioContext, wake lock, size-cap-with-salvage), offline queue, clean `proxy.ts` auth gate, BUILD.md gotchas sections.
 
-**Issues found:** ⚠️ live 164-char OpenAI key in `.env.local` (rotate if retiring); `.env.example`/docs stale; zero tests; STT hardcoded to OpenAI with no provider seam.
+**Issues found:** `.env.example`/docs stale; zero tests; STT hardcoded to OpenAI with no provider seam.
 
 ### `life-os` (where the privacy decision actually lives)
 `packages/core/src/engine/transcribe.ts`: Deepgram Nova-3 + keyterms + `mip_opt_out=true`, comment claiming "Deepgram's default is already zero-retention" — **now wrong** (MIP default persists audio + trains; the opt-out flag is doing real work, keep it). Its `env.ts` has the `STT_PROVIDER`/`STT_MODEL` pluggable shape onlyvoice-web lacks.

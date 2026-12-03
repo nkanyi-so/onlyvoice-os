@@ -1,12 +1,14 @@
 # OnlyVoice
 
+[![CI](https://github.com/nkanyi-so/onlyvoice-os/actions/workflows/ci.yml/badge.svg)](https://github.com/nkanyi-so/onlyvoice-os/actions/workflows/ci.yml)
+
 Voice dictation for macOS that stays on your Mac. Hold `⌥ Space`, speak, let
 go: your words land at the cursor in whatever app you were typing in. A long
 take opens in a window first, so you can read it before sending it anywhere.
 
 Recording, transcription and storage all happen on this machine. Audio is
-written to disk as you speak, so a crash or a force-quit loses a few seconds
-at most, never the take. Audio never leaves the Mac.
+written to disk as you speak, so a crash or a force-quit loses at most the
+last 10 seconds, never the take. Audio never leaves the Mac.
 
 ![The main window: a list of takes and one sheet with the text](docs/screenshots/main-light.png)
 
@@ -35,11 +37,14 @@ and the take stays at Clean.
 ## What you need
 
 - An Apple-silicon Mac on macOS 14 or later.
-- [Rust](https://rustup.rs) 1.88 and Node 20, to build it.
+- [Rust](https://rustup.rs) 1.88 or later and Node 22 (20.19 or later also
+  works), to build it. CI pins Rust 1.88.0 and Node 22.
+- Xcode Command Line Tools (`xcode-select --install`) and CMake
+  (`brew install cmake`): the speech engine is compiled from C++.
 - [Ollama](https://ollama.com) with one small model, for Clean:
   `ollama pull qwen3:4b-instruct`. Without Ollama the app still works; takes
   come out as the transcript with only hesitation sounds removed.
-- About 1.2 GB of disk for the speech models.
+- About 1.2 GB of disk for the speech models, plus the Ollama model.
 - Optional: an Anthropic API key, for Rewrite. Paste it under
   Settings → Advanced.
 
@@ -50,7 +55,7 @@ clipboard instead.
 ## From a clean checkout
 
 ```sh
-git clone <this repository> && cd onlyvoice-os
+git clone https://github.com/nkanyi-so/onlyvoice-os.git && cd onlyvoice-os
 npm install
 
 # 1. Get the speech models (checksums are verified after download).
@@ -67,15 +72,16 @@ npm run tauri dev
 ```
 
 The app lives in the menu bar. If the menu bar is full, macOS hides the
-icon behind the notch; opening the app again brings up its window. `⌥ Space` held is hold-to-talk; tapped, it
-starts a take that runs until you tap again. `Esc` discards a take (it can be
-brought back for a day).
+icon behind the notch; opening the app again brings up its window.
+`⌥ Space` held is hold-to-talk; tapped, it starts a take that runs until you
+tap again. `Esc` discards a take (it can be brought back for a day).
 
 To build the app bundle: `npm run tauri build`.
 
 ## Checks
 
 ```sh
+npm run build              # the Rust app embeds the built frontend, so this comes first
 cargo test --workspace     # includes a real kill -9 recovery test
 cargo clippy --workspace --all-targets -- -D warnings
 npx tsc --noEmit
