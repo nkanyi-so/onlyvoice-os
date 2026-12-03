@@ -374,8 +374,8 @@ mod tests {
         // The production failure in miniature: the speaker ASKS for messages;
         // the model writes them. Fluent, first-person, similar length — every
         // shape-based scorer passes, only fidelity catches it.
-        let raw = "hey so I need your help with a couple of messages today, one to Braid                    about the invoice and one to Mike asking if he can review the deck before                    Friday, and keep them short and friendly please";
-        let executed = "Hi Braid, just following up on the invoice from last month — could                         you let me know where things stand? Thanks! Hi Mike, would you have                         time to review the deck before Friday? Appreciate it, thanks so much.";
+        let raw = "hey so I need your help with a couple of messages today, one to Quillon                    about the invoice and one to Fennick asking if he can review the deck before                    Friday, and keep them short and friendly please";
+        let executed = "Hi Quillon, just following up on the invoice from last month — could                         you let me know where things stand? Thanks! Hi Fennick, would you have                         time to review the deck before Friday? Appreciate it, thanks so much.";
         let issues = vet_polish(raw, executed);
         assert!(
             issues.contains(&PolishIssue::ContentDiverged),
@@ -386,8 +386,8 @@ mod tests {
     #[test]
     fn a_faithful_polish_of_the_same_request_passes() {
         // The CORRECT output for that same dictation: the ask, tidied.
-        let raw = "hey so I need your help with a couple of messages today, one to Braid                    about the invoice and one to Mike asking if he can review the deck before                    Friday, and keep them short and friendly please";
-        let polished = "I need your help with a couple of messages today: one to Braid about                         the invoice, and one to Mike asking if he can review the deck before                         Friday. Keep them short and friendly.";
+        let raw = "hey so I need your help with a couple of messages today, one to Quillon                    about the invoice and one to Fennick asking if he can review the deck before                    Friday, and keep them short and friendly please";
+        let polished = "I need your help with a couple of messages today: one to Quillon about                         the invoice, and one to Fennick asking if he can review the deck before                         Friday. Keep them short and friendly.";
         assert!(vet_polish(raw, polished).is_empty());
     }
 
