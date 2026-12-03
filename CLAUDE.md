@@ -14,27 +14,17 @@ OnlyVoice: a personal, fully-local voice-dictation tool for macOS (Tauri 2 — R
 - The two invariants that outrank everything, including deadlines: (1) recorded audio is
   never lost, (2) no audio byte ever leaves this machine. Treat any code path that could
   violate either as a stop-and-ask moment.
-- Prior art to port from (never modify those repos): prompts + eval harness from
-  `~/Documents/GitHub/onlyvoice`, mobile-recorder knowledge from
-  `~/Documents/GitHub/onlyvoice-web`.
-
-## Git identity (do not change)
-
-This repo belongs to the **nkanyi-so** GitHub account, NOT Nzim01 (the
-machine's global default). Identity is pinned repo-locally: `user.name`/
-`user.email` = nkanyi-so, SSH-signed commits with
-`~/.ssh/id_ed25519_nkanyi_so.pub`, remote over the `github-nkanyi-so` SSH
-alias. Never push with `gh`-based credentials, never switch the global gh
-account for this repo — the SSH alias makes auth automatic.
+- Prior art to port from (never modify those repos): prompts + eval harness from the
+  earlier `onlyvoice` project, mobile-recorder knowledge from `onlyvoice-web`.
 
 ## Conventions
 
 - **Commits:** Conventional Commits (`feat:`, `fix:`, `chore:`, `test:`, `docs:`).
 - **Merges:** squash-merge PRs to keep history clean.
-- **Tests:** every behaviour in VERIFY.md has a test. Tests are the gate, not a formality.
-- **Style:** Rust — `rustfmt` + `clippy` (deny warnings in CI). TypeScript — strict mode,
-  prettier + eslint; explicit types on public surfaces. Python (eval scripts only) —
-  type hints, ruff.
+- **Tests:** VERIFY.md marks each behaviour built and tested, built and untested, or not
+  built. Do not mark one tested without its test.
+- **Style:** Rust — `rustfmt` + `clippy` (deny warnings in CI). TypeScript — strict mode
+  (`npx tsc --noEmit`; there is no lint step); explicit types on public surfaces.
 
 ## Quality floor (non-negotiable, even on toys)
 

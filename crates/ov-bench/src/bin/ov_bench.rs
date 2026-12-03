@@ -4,8 +4,8 @@
 //! real-time factor, and writes a JSON report.
 //!
 //! Usage:
-//!   ov-bench --models-dir <dir> --fixtures <dir> [--out report.json]
-//!   ov-bench --models-dir <dir> --download        # fetch models first
+//!   ov_bench --models-dir <dir> --fixtures <dir> [--out report.json]
+//!   ov_bench --models-dir <dir> --download        # fetch models first
 
 use std::io::Write as _;
 use std::path::PathBuf;

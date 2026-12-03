@@ -185,7 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "OnlyVoice",
         "Mixpanel",
         "Thandi",
-        "Pressella",
+        "Kestrel",
     ] {
         store.add_dictionary_entry(&account, word)?;
     }
